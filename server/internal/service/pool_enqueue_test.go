@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/events"
@@ -12,6 +13,145 @@ import (
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
+
+// poolOriginatorOf reads the pool originator recorded on taskID's placement.
+func (p *placementFixture) poolOriginatorOf(t *testing.T, taskID pgtype.UUID) string {
+	t.Helper()
+	var raw []byte
+	p.fx.QueryRow(t, `SELECT placement FROM agent_task_queue WHERE id = $1`, util.UUIDToString(taskID)).Scan(&raw)
+	if id := placementPoolOriginator(raw); id.Valid {
+		return util.UUIDToString(id)
+	}
+	return ""
+}
+
+func TestPooledScheduledCreateIssueAutopilotIsTeamOnly(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	team := p.poolRuntime(t, "team server", "team")
+	// The trigger's owner has an online personal machine, but a schedule is
+	// not their direct action.
+	p.personalRuntime(t, "trigger owner laptop", "laptop")
+	agentID := p.pooledAgent(t, "pooled create-issue agent")
+	autopilotID := p.fx.Insert(t, "autopilot", testutil.Cols{
+		"workspace_id": p.workspaceID, "title": "pooled create-issue ap",
+		"assignee_type": "agent", "assignee_id": agentID, "status": "active",
+		"execution_mode": "create_issue", "created_by_type": "member", "created_by_id": p.userID,
+	})
+	triggerID := p.fx.Insert(t, "autopilot_trigger", testutil.Cols{
+		"autopilot_id": autopilotID, "kind": "schedule", "enabled": true, "cron_expression": "0 * * * *",
+		"published_by_type": "member", "published_by_id": p.userID,
+		"created_by_type": "member", "created_by_id": p.userID,
+	})
+	ap, err := p.q.GetAutopilot(ctx, util.MustParseUUID(autopilotID))
+	if err != nil {
+		t.Fatalf("get autopilot: %v", err)
+	}
+	svc := NewAutopilotService(p.q, p.pool, events.New(), p.svc)
+	run, err := svc.DispatchAutopilot(ctx, ap, util.MustParseUUID(triggerID), "schedule", nil)
+	if err != nil || run == nil {
+		t.Fatalf("DispatchAutopilot: run=%v err=%v", run, err)
+	}
+	var taskID pgtype.UUID
+	var source pgtype.Text
+	p.fx.QueryRow(t, `SELECT id, originator_source FROM agent_task_queue WHERE agent_id = $1`, agentID).Scan(&taskID, &source)
+	if source.String != "trigger_owner" {
+		t.Fatalf("originator_source = %q, want trigger_owner (run status %s)", source.String, run.Status)
+	}
+	p.assertPlaced(t, taskID, team, PlacementTeam)
+	if got := p.poolOriginatorOf(t, taskID); got != "" {
+		t.Errorf("pool_originator = %q, want none", got)
+	}
+}
+
+func TestPooledDelegatedMentionIsTeamOnly(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	team := p.poolRuntime(t, "team server", "team")
+	p.personalRuntime(t, "delegating human laptop", "laptop")
+	agentID := p.pooledAgent(t, "pooled delegate")
+	caller := p.pooledAgent(t, "pooled caller")
+	issueID := p.fx.Issue(t, "delegated mention issue")
+	// The calling agent's run was started by the fixture user; its comment
+	// carries that human along, but nobody asked for this run directly.
+	parentTask := p.fx.Task(t, caller, testutil.Cols{
+		"runtime_id": team, "issue_id": issueID, "status": "running", "originator_user_id": p.userID, "accountable_user_id": p.userID,
+	})
+	commentID := p.fx.Comment(t, issueID, "@delegate take this", testutil.Cols{
+		"author_type": "agent", "author_id": caller, "source_task_id": parentTask,
+	})
+
+	task, err := p.svc.EnqueueTaskForMention(ctx, p.issueRow(t, issueID), util.MustParseUUID(agentID), util.MustParseUUID(commentID), OriginNamed)
+	if err != nil {
+		t.Fatalf("EnqueueTaskForMention: %v", err)
+	}
+	if !task.OriginatorUserID.Valid || task.OriginatorSource.String == "direct_human" {
+		t.Fatalf("fixture: originator=%v source=%q, want a delegated human", task.OriginatorUserID, task.OriginatorSource.String)
+	}
+	p.assertPlaced(t, task.ID, team, PlacementTeam)
+}
+
+func TestPooledDirectAssignAllowsPersonal(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	p.poolRuntime(t, "team server", "team")
+	mine := p.personalRuntime(t, "assigner laptop", "laptop")
+	agentID := p.pooledAgent(t, "pooled assignee")
+	issueID := p.fx.Issue(t, "direct assign issue", testutil.Cols{"assignee_type": "agent", "assignee_id": agentID})
+
+	task, err := p.svc.EnqueueTaskForIssueByActor(ctx, p.issueRow(t, issueID), util.MustParseUUID(p.userID))
+	if err != nil {
+		t.Fatalf("EnqueueTaskForIssueByActor: %v", err)
+	}
+	p.assertPlaced(t, task.ID, mine, PlacementPersonal)
+	if got := p.poolOriginatorOf(t, task.ID); got != p.userID {
+		t.Errorf("pool_originator = %q, want the assigner %s", got, p.userID)
+	}
+}
+
+func TestPooledRetryOfTeamOnlyRunStaysTeamOnly(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	dead := p.poolRuntime(t, "dead server", "dead", testutil.Cols{"status": "offline"})
+	alive := p.poolRuntime(t, "alive server", "alive")
+	// The run's attributed human has an online machine, but the run was
+	// team-only (no pool originator), so its retry must stay team-only.
+	p.personalRuntime(t, "attributed human laptop", "laptop")
+	agentID := p.pooledAgent(t, "pooled team-only retry agent")
+	issueID := p.fx.Issue(t, "team-only retry issue")
+	parentID := p.fx.Task(t, agentID, testutil.Cols{
+		"runtime_id": dead, "issue_id": issueID, "status": "failed",
+		"failure_reason": "runtime_offline", "attempt": 1, "max_attempts": 2,
+		"originator_user_id": p.userID, "accountable_user_id": p.userID,
+		"placement":           testutil.Raw(`'{"rule":"team","placed_at":"2026-12-11T00:00:00Z"}'::jsonb`),
+		"first_dispatched_at": testutil.Raw("now() - interval '5 minutes'"),
+	})
+	parent, err := p.q.GetAgentTask(ctx, util.MustParseUUID(parentID))
+	if err != nil {
+		t.Fatalf("load parent: %v", err)
+	}
+	child, err := p.svc.MaybeRetryFailedTask(ctx, parent)
+	if err != nil || child == nil {
+		t.Fatalf("MaybeRetryFailedTask: child=%v err=%v", child, err)
+	}
+	p.assertPlaced(t, child.ID, alive, PlacementTeam)
+}
+
+func TestPooledAssignAdmissionCountsAssignersMachine(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	// The member's own machine is the only one that can run the agent.
+	mine := p.personalRuntime(t, "assigner laptop", "laptop")
+	agentID := p.pooledAgent(t, "pooled assigned on create")
+	issueID := p.fx.Issue(t, "assigned on create", testutil.Cols{"assignee_type": "agent", "assignee_id": agentID})
+
+	issues := NewIssueService(p.q, p.pool, events.New(), nil, p.svc)
+	taskID := issues.maybeEnqueueOnAssign(ctx, p.issueRow(t, issueID), "member", p.userID, time.Time{})
+	if !taskID.Valid {
+		t.Fatal("assignment was refused; the assigner's own machine is eligible")
+	}
+	p.assertPlaced(t, taskID, mine, PlacementPersonal)
+}
 
 // assertPlaced checks that taskID was queued on wantRuntime with placement rule
 // wantRule recorded.

@@ -57,7 +57,7 @@ func (s *TaskService) EnqueueAppDecisionRun(ctx context.Context, issueID, agentI
 	var task db.AgentTaskQueue
 	err = s.runEnqueueTx(ctx, agent, func(q *db.Queries) error {
 		var err error
-		task, err = s.insertPlacedTask(ctx, q, agent, PlacementScope{IssueID: issue.ID, OriginatorUserID: actorID}, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+		task, err = s.insertPlacedTask(ctx, q, agent, PlacementScope{IssueID: issue.ID, OriginatorUserID: PoolOriginator(attribution.DirectHumanRun(actorID, "", pgtype.UUID{}))}, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
 			return q.CreateWakeupTask(ctx, db.CreateWakeupTaskParams{
 				ID:                   dbid.NewV7(),
 				AgentID:              agent.ID,

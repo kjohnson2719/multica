@@ -80,7 +80,7 @@ func (s *TaskService) enqueueChatWakeupTaskTx(
 		forceFresh = generation.PendingFresh
 	}
 
-	scope := PlacementScope{ChatSessionID: session.ID, OriginatorUserID: w.RequesterID, FreshSession: forceFresh}
+	scope := PlacementScope{ChatSessionID: session.ID, OriginatorUserID: prepared.poolOriginator, FreshSession: forceFresh}
 	task, err := s.insertPlacedTask(ctx, qtx, agent, scope, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
 		return qtx.CreateChatTask(ctx, db.CreateChatTaskParams{
 			ID:                   dbid.NewV7(),

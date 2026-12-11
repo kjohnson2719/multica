@@ -753,7 +753,7 @@ func (s *IssueWakeupService) dispatchSystem(ctx context.Context, prev db.IssueWa
 		usageSquadID = resolveIssueOriginSquadID(ctx, q, issue, agent.ID)
 	}
 	contextJSON, _ := json.Marshal(map[string]any{"wakeup_id": util.UUIDToString(w.ID), "wakeup_revision": w.Revision, "wakeup_evidence": evidence, "wakeup_system": w.SystemRule.String})
-	task, err = s.Tasks.insertPlacedTask(ctx, q, agent, PlacementScope{IssueID: issue.ID, OriginatorUserID: attr.UserID}, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+	task, err = s.Tasks.insertPlacedTask(ctx, q, agent, PlacementScope{IssueID: issue.ID, OriginatorUserID: PoolOriginator(attr)}, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
 		return q.CreateWakeupTask(ctx, db.CreateWakeupTaskParams{
 			ID: dbid.NewV7(), AgentID: agent.ID, RuntimeID: runtimeID, IssueID: issue.ID, Priority: priorityToInt(issue.Priority),
 			TriggerSummary: pgtype.Text{String: systemTriggerSummary(w), Valid: true}, HandoffNote: pgtype.Text{String: noteText, Valid: true},

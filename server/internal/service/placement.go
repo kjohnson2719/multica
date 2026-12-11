@@ -10,7 +10,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/dispatch"
+	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
@@ -32,6 +34,9 @@ type TaskPlacement struct {
 	PlacedAt   time.Time     `json:"placed_at"`
 	MovedFrom  string        `json:"moved_from,omitempty"`
 	MoveReason string        `json:"move_reason,omitempty"`
+	// PoolOriginator is the user whose personal machine this task may use (see
+	// PoolOriginator); empty means team servers only.
+	PoolOriginator string `json:"pool_originator,omitempty"`
 }
 
 // PlacementScope identifies the conversation a pooled task belongs to.
@@ -67,6 +72,38 @@ type PlacementInput struct {
 type PlacementDecision struct {
 	RuntimeID pgtype.UUID
 	Rule      PlacementRule
+	// PoolOriginator is the scope's originator, recorded with the placement.
+	PoolOriginator pgtype.UUID
+}
+
+// PoolOriginator is the human whose personal pool machine may run a task with
+// this attribution: the attributed user when the run is their own direct
+// action, and nobody otherwise. Schedules, webhooks and agent delegation
+// resolve a human for authority and accountability, but nobody started the
+// run, so it goes to team servers only.
+func PoolOriginator(attr attribution.Result) pgtype.UUID {
+	if attr.Source != attribution.SourceDirectHuman {
+		return pgtype.UUID{}
+	}
+	return attr.UserID
+}
+
+// placementPoolOriginator reads the pool originator recorded on a task's
+// placement. A task without one (bound, or placed before it was recorded)
+// has none.
+func placementPoolOriginator(raw []byte) pgtype.UUID {
+	if len(raw) == 0 {
+		return pgtype.UUID{}
+	}
+	var p TaskPlacement
+	if err := json.Unmarshal(raw, &p); err != nil || p.PoolOriginator == "" {
+		return pgtype.UUID{}
+	}
+	id, err := util.ParseUUID(p.PoolOriginator)
+	if err != nil {
+		return pgtype.UUID{}
+	}
+	return id
 }
 
 // ReasonAgentPoolNoMachine is the readiness reason for a pooled agent with no
@@ -262,6 +299,7 @@ func (s *TaskService) ResolveEnqueueRuntime(ctx context.Context, q *db.Queries, 
 	if err != nil {
 		return pgtype.UUID{}, nil, err
 	}
+	d.PoolOriginator = scope.OriginatorUserID
 	return d.RuntimeID, &d, nil
 }
 
@@ -315,7 +353,7 @@ func (s *TaskService) placeRetryTask(ctx context.Context, q *db.Queries, parent 
 		IssueID:          parent.IssueID,
 		ChatSessionID:    parent.ChatSessionID,
 		DocID:            parent.DocID,
-		OriginatorUserID: parent.OriginatorUserID,
+		OriginatorUserID: placementPoolOriginator(parent.Placement),
 		FreshSession:     failureReason == "codex_semantic_inactivity",
 	}
 	if failureReason == string(taskfailure.ReasonRuntimeOffline) && parent.RuntimeID.Valid {
@@ -346,7 +384,11 @@ func (s *TaskService) RecordPlacement(ctx context.Context, q *db.Queries, taskID
 	if d == nil {
 		return nil
 	}
-	payload, err := json.Marshal(TaskPlacement{Rule: d.Rule, PlacedAt: time.Now().UTC()})
+	placement := TaskPlacement{Rule: d.Rule, PlacedAt: time.Now().UTC()}
+	if d.PoolOriginator.Valid {
+		placement.PoolOriginator = util.UUIDToString(d.PoolOriginator)
+	}
+	payload, err := json.Marshal(placement)
 	if err != nil {
 		return err
 	}

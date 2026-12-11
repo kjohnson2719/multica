@@ -1043,11 +1043,23 @@ func agentAssigneeVerdict(ctx context.Context, lookup RuntimeLookup, issue db.Is
 	if err != nil {
 		return AgentVerdict{}, false
 	}
-	verdict, err := AgentReadiness(ctx, lookup, agent)
+	verdict, err := AgentReadinessFor(ctx, lookup, agent, issuePoolOriginator(ctx, lookup.Queries, issue, agent))
 	if err != nil {
 		return AgentVerdict{}, false
 	}
 	return verdict, !verdict.Blocked()
+}
+
+// issuePoolOriginator is the pool originator an actorless issue enqueue
+// (EnqueueTaskForIssue, EnqueueTaskForSquadLeader) places agent's run with, so
+// admission and placement count the same personal machine. It reads nothing
+// for a bound agent.
+func issuePoolOriginator(ctx context.Context, q *db.Queries, issue db.Issue, agent db.Agent) pgtype.UUID {
+	if agent.PlacementMode != "pooled" {
+		return pgtype.UUID{}
+	}
+	attr := (&TaskService{Queries: q}).attributionForIssueTask(ctx, issue, pgtype.UUID{}, attribution.SourceCommentSource, pgtype.UUID{})
+	return PoolOriginator(attr)
 }
 
 func (s *IssueService) shouldEnqueueSquadLeaderOnAssign(ctx context.Context, issue db.Issue) bool {
@@ -1076,7 +1088,7 @@ func (s *IssueService) isSquadLeaderReady(ctx context.Context, issue db.Issue) b
 	if err != nil {
 		return false
 	}
-	verdict, err := AgentReadiness(ctx, s.runtimeLookup(s.Queries), agent)
+	verdict, err := AgentReadinessFor(ctx, s.runtimeLookup(s.Queries), agent, issuePoolOriginator(ctx, s.Queries, issue, agent))
 	if err != nil {
 		return false
 	}

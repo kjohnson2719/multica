@@ -254,7 +254,7 @@ func (s *TaskService) ReassignQueuedIssueTask(
 			targetTask = merged
 			result.Coalesced = true
 		case errors.Is(mergeErr, pgx.ErrNoRows):
-			scope := PlacementScope{IssueID: issue.ID, OriginatorUserID: attr.UserID}
+			scope := PlacementScope{IssueID: issue.ID, OriginatorUserID: PoolOriginator(attr)}
 			created, createErr := s.insertPlacedTask(ctx, qtx, targetAgent, scope, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
 				return qtx.CreateAgentTask(ctx, db.CreateAgentTaskParams{
 					ID:                   dbid.NewV7(),

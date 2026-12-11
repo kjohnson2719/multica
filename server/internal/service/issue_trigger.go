@@ -42,10 +42,16 @@ const (
 // pair already has a non-terminal task. The ownership update still succeeds;
 // only the duplicate enqueue is suppressed. Cross-issue handoffs to a fresh
 // target remain runnable. A nil func means "do not suppress".
+//
+// PoolOriginator is the member whose write this is, when a member made it: a
+// pooled leader's readiness then counts that member's personal machine, as
+// placement of their run does (PoolOriginator). Invalid falls back to the
+// issue's own attribution.
 type IssueTriggerProbe struct {
 	CanAccessAgent               func(agent db.Agent) bool
 	IsSelfLoop                   func(targetAgentID pgtype.UUID) bool
 	SuppressActiveSelfAssignment func(agentID pgtype.UUID) bool
+	PoolOriginator               pgtype.UUID
 }
 
 // IssueTriggerInput describes one prospective issue write in its post-write
@@ -221,7 +227,11 @@ func (s *IssueService) WillEnqueueRun(ctx context.Context, in IssueTriggerInput,
 		if !canAccess(leader) {
 			return declineRun(dispatch.ReasonInvocationNotAllowed)
 		}
-		verdict, err := AgentReadiness(ctx, s.runtimeLookup(s.Queries), leader)
+		originator := probe.PoolOriginator
+		if !originator.Valid {
+			originator = issuePoolOriginator(ctx, s.Queries, issue, leader)
+		}
+		verdict, err := AgentReadinessFor(ctx, s.runtimeLookup(s.Queries), leader, originator)
 		if err != nil {
 			return declineRun(dispatch.ReasonInternalError)
 		}

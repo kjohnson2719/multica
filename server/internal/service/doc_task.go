@@ -110,7 +110,7 @@ func (s *TaskService) EnqueueDocCommentTask(ctx context.Context, agent db.Agent,
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("find queued doc task: %w", err)
 		}
-		scope := PlacementScope{DocID: doc.ID, OriginatorUserID: attr.UserID}
+		scope := PlacementScope{DocID: doc.ID, OriginatorUserID: PoolOriginator(attr)}
 		task, err = s.insertPlacedTask(ctx, qtx, locked, scope, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
 			return qtx.CreateDocCommentTask(ctx, db.CreateDocCommentTaskParams{
 				ID:                   dbid.NewV7(),

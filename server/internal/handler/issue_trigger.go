@@ -42,6 +42,7 @@ func (h *Handler) issueTriggerWriteProbe(r *http.Request, actorType, actorID, wo
 			}
 			return suppress
 		},
+		PoolOriginator: memberActorUserID(actorType, actorID),
 	}
 }
 
@@ -61,6 +62,7 @@ func (h *Handler) issueTriggerPreviewProbe(r *http.Request, actorType, actorID, 
 		SuppressActiveSelfAssignment: func(agentID pgtype.UUID) bool {
 			return h.shouldSuppressActiveSelfAssignment(r.Context(), actorType, actorID, issue.ID, agentID)
 		},
+		PoolOriginator: memberActorUserID(actorType, actorID),
 	}
 }
 

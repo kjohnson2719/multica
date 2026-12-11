@@ -1136,7 +1136,7 @@ func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot,
 	var task db.AgentTaskQueue
 	create := func(q *db.Queries) error {
 		var err error
-		task, err = s.TaskSvc.insertPlacedTask(ctx, q, agent, PlacementScope{OriginatorUserID: actorUserID}, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+		task, err = s.TaskSvc.insertPlacedTask(ctx, q, agent, PlacementScope{OriginatorUserID: PoolOriginator(autopilotAttr)}, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
 			return q.CreateAutopilotTask(ctx, db.CreateAutopilotTaskParams{
 				ID:             dbid.NewV7(),
 				AgentID:        agent.ID,
@@ -1691,7 +1691,9 @@ func (s *AutopilotService) shouldSkipDispatch(ctx context.Context, ap db.Autopil
 		// chance to succeed.
 		return "", "", false
 	}
-	verdict, err := AgentReadiness(ctx, s.runtimeLookup(), agent)
+	// A manual run is its actor's direct action; a schedule or webhook has
+	// no pool originator (PoolOriginator).
+	verdict, err := AgentReadinessFor(ctx, s.runtimeLookup(), agent, actorUserID)
 	if err != nil {
 		slog.Warn("autopilot admission: failed to load runtime",
 			"autopilot_id", util.UUIDToString(ap.ID),

@@ -3112,24 +3112,24 @@ func (h *Handler) QuickCreateIssue(w http.ResponseWriter, r *http.Request) {
 	// daemons (git-describe shape) are exempted inside CheckMinCLIVersion
 	// so `make daemon` works without weakening staging or production.
 	//
-	// A pooled agent has no runtime until the task is placed at enqueue, so
-	// these per-runtime gates cannot apply to it (Qoder Cloud is never pooled).
-	if agent.PlacementMode != "pooled" {
-		if status, payload := h.checkQuickCreateDaemonVersion(r.Context(), obsmetrics.RuntimeLookupSourceIssue, agent.RuntimeID); status != 0 {
-			writeJSON(w, status, payload)
-			return
+	// A pooled agent has no runtime until its task is placed, so the same gates
+	// run against the placed runtime inside the enqueue (see below).
+	runtimeGate := func(ctx context.Context, runtimeID pgtype.UUID) (int, map[string]any) {
+		if status, payload := h.checkQuickCreateDaemonVersion(ctx, obsmetrics.RuntimeLookupSourceIssue, runtimeID); status != 0 {
+			return status, payload
 		}
-		if status, payload := h.checkQuickCreateQoderLimits(r.Context(), obsmetrics.RuntimeLookupSourceIssue, agent.RuntimeID, len(req.AttachmentIDs) > 0); status != 0 {
-			writeJSON(w, status, payload)
-			return
+		if status, payload := h.checkQuickCreateQoderLimits(ctx, obsmetrics.RuntimeLookupSourceIssue, runtimeID, len(req.AttachmentIDs) > 0); status != 0 {
+			return status, payload
 		}
 		if priority != "" || dueDate != "" {
-			if status, payload := h.checkQuickCreateDaemonVersionAtLeast(
-				r.Context(), obsmetrics.RuntimeLookupSourceIssue, agent.RuntimeID, agentpkg.MinQuickCreateFieldsCLIVersion,
-			); status != 0 {
-				writeJSON(w, status, payload)
-				return
-			}
+			return h.checkQuickCreateDaemonVersionAtLeast(ctx, obsmetrics.RuntimeLookupSourceIssue, runtimeID, agentpkg.MinQuickCreateFieldsCLIVersion)
+		}
+		return 0, nil
+	}
+	if agent.PlacementMode != "pooled" {
+		if status, payload := runtimeGate(r.Context(), agent.RuntimeID); status != 0 {
+			writeJSON(w, status, payload)
+			return
 		}
 	}
 
@@ -3194,8 +3194,11 @@ func (h *Handler) QuickCreateIssue(w http.ResponseWriter, r *http.Request) {
 		parentIssueUUID = pid
 	}
 
-	task, err := h.TaskService.EnqueueQuickCreateTask(r.Context(), wsUUID, requesterUUID, agentUUID, squadUUID, prompt, priority, dueDate, projectUUID, parentIssueUUID, attachmentIDs)
+	task, err := h.TaskService.EnqueueQuickCreateTaskChecked(r.Context(), wsUUID, requesterUUID, agentUUID, squadUUID, prompt, priority, dueDate, projectUUID, parentIssueUUID, attachmentIDs, quickCreateRuntimeCheck(runtimeGate))
 	if err != nil {
+		if writeQuickCreateRuntimeRejection(w, err) {
+			return
+		}
 		if writeIssueBlockerError(w, err) {
 			return
 		}
@@ -3241,6 +3244,40 @@ func writeAgentUnavailable(w http.ResponseWriter, reason string, reasonCode disp
 //	  "min_version":     "0.2.21",
 //	  "runtime_id":      "<uuid>"
 //	}
+// quickCreateRuntimeRejection carries a per-runtime quick-create gate's
+// response out of the enqueue that placed a pooled agent's task, so the
+// refusal reads exactly as it does for a bound agent.
+type quickCreateRuntimeRejection struct {
+	status  int
+	payload map[string]any
+}
+
+func (e *quickCreateRuntimeRejection) Error() string {
+	return fmt.Sprintf("quick-create runtime rejected: %v", e.payload)
+}
+
+// quickCreateRuntimeCheck runs gate against the runtime a pooled agent's
+// quick-create was placed on; a refusal aborts the enqueue.
+func quickCreateRuntimeCheck(gate func(context.Context, pgtype.UUID) (int, map[string]any)) service.QuickCreateRuntimeCheck {
+	return func(ctx context.Context, runtimeID pgtype.UUID) error {
+		if status, payload := gate(ctx, runtimeID); status != 0 {
+			return &quickCreateRuntimeRejection{status: status, payload: payload}
+		}
+		return nil
+	}
+}
+
+// writeQuickCreateRuntimeRejection writes err's response when the placed
+// runtime was refused, and reports whether it did.
+func writeQuickCreateRuntimeRejection(w http.ResponseWriter, err error) bool {
+	var rejected *quickCreateRuntimeRejection
+	if !errors.As(err, &rejected) {
+		return false
+	}
+	writeJSON(w, rejected.status, rejected.payload)
+	return true
+}
+
 func (h *Handler) checkQuickCreateDaemonVersion(ctx context.Context, source string, runtimeID pgtype.UUID) (int, map[string]any) {
 	return h.checkQuickCreateDaemonVersionAtLeast(ctx, source, runtimeID, agentpkg.MinQuickCreateCLIVersion)
 }
