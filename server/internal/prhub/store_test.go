@@ -38,18 +38,17 @@ func ts(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Val
 func TestStoreUpsertAndListOpenExcludesHidden(t *testing.T) {
 	q, pool := newTestQueries(t)
 	ctx := context.Background()
-	ws := pgUUID(uuid.New())
+	inst := randomInstallationID()
+	ws := bindInstallation(t, pool, inst)
 	t.Cleanup(func() {
-		for _, tbl := range []string{"pr_hub_pull_request", "pr_hub_hidden_repo"} {
-			_, _ = pool.Exec(ctx, "DELETE FROM "+tbl+" WHERE workspace_id = $1", ws)
-		}
+		_, _ = pool.Exec(ctx, "DELETE FROM pr_hub_hidden_repo WHERE workspace_id = $1", ws)
 	})
 
 	now := time.Now()
 	pr := func(owner, name string, number int32, title string) db.UpsertPRHubPullRequestParams {
 		return db.UpsertPRHubPullRequestParams{
 			WorkspaceID:    ws,
-			InstallationID: 1,
+			InstallationID: inst,
 			RepoOwner:      owner,
 			RepoName:       name,
 			Number:         number,
@@ -65,7 +64,11 @@ func TestStoreUpsertAndListOpenExcludesHidden(t *testing.T) {
 		}
 	}
 	first := pr("acme", "api", 1, "first")
-	for _, p := range []db.UpsertPRHubPullRequestParams{first, pr("acme", "api", 2, "second"), pr("acme", "web", 1, "web")} {
+	// A row synced through an installation no longer bound to the workspace
+	// is left out of the list.
+	unbound := pr("acme", "api", 3, "unbound")
+	unbound.InstallationID = randomInstallationID()
+	for _, p := range []db.UpsertPRHubPullRequestParams{first, pr("acme", "api", 2, "second"), pr("acme", "web", 1, "web"), unbound} {
 		if _, err := q.UpsertPRHubPullRequest(ctx, p); err != nil {
 			t.Fatalf("upsert: %v", err)
 		}

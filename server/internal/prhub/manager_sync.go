@@ -29,9 +29,10 @@ func (m *Manager) SyncRepos(ctx context.Context, installationID int64, repos []R
 // Backfill syncs every repository of the installation, including merged and
 // closed pull requests inside the retention window, then records the
 // installation as backfilled. A repo that fails on its own stays stale for
-// ordinary sweeps to retry and does not block the record; a rate limit, a
-// cancelled context or a repo already syncing means the pass did not run for
-// every repo, so nothing is recorded and an error is returned.
+// ordinary sweeps to retry and does not block the record, as long as at least
+// one repo's history pass succeeded. A rate limit, a cancelled context, a repo
+// already syncing or every repo failing means the pass did not really run, so
+// nothing is recorded and an error is returned; the next tick retries.
 func (m *Manager) Backfill(ctx context.Context, installationID int64) error {
 	if !m.Enabled() {
 		return nil
@@ -63,6 +64,9 @@ func (m *Manager) Backfill(ctx context.Context, installationID int64) error {
 			return fmt.Errorf("backfill incomplete: %w", err)
 		}
 		failed++
+	}
+	if len(repos) > 0 && failed == len(repos) {
+		return fmt.Errorf("backfill incomplete: all %d repos failed", failed)
 	}
 	at := pgtype.Timestamptz{Time: now, Valid: true}
 	if err := m.queries.UpsertPRHubSyncState(ctx, db.UpsertPRHubSyncStateParams{

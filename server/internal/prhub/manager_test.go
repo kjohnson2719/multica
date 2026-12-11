@@ -204,6 +204,15 @@ func bindInstallation(t *testing.T, pool *pgxpool.Pool, installationID int64) pg
 	return ws
 }
 
+// markStarted lets jobs queue as after Start, without workers to drain them,
+// so a test can inspect the queue.
+func markStarted(m *Manager) *Manager {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.started = true
+	return m
+}
+
 // changeRecorder collects onChanged calls.
 type changeRecorder struct {
 	mu    sync.Mutex
@@ -561,11 +570,11 @@ func TestRequestSweepIfStale(t *testing.T) {
 	inst := randomInstallationID()
 	ws := bindInstallation(t, pool, inst)
 	_, client := newFakeGitHub(t)
-	m := NewManager(client, q, nil)
+	m := markStarted(NewManager(client, q, nil))
 	ctx := context.Background()
 
-	// No rows yet: stale, so a sweep is queued (the manager is not started,
-	// so it stays queued).
+	// No rows yet: stale, so a sweep is queued (no workers drain it, so it
+	// stays queued).
 	if !m.RequestSweepIfStale(ctx, ws) {
 		t.Fatal("expected a queued sweep for a workspace with no rows")
 	}
@@ -684,6 +693,7 @@ func TestBackfillPartialFailureRecordsAndSweepsNext(t *testing.T) {
 	}
 
 	// The next tick sweeps the installation instead of backfilling it again.
+	markStarted(m)
 	m.sweepAll(ctx)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -749,7 +759,7 @@ func TestNotifyInstallationBackfillsOnlyWhenUnset(t *testing.T) {
 	q, pool := newTestQueries(t)
 	ctx := context.Background()
 	_, client := newFakeGitHub(t)
-	m := NewManager(client, q, nil)
+	m := markStarted(NewManager(client, q, nil))
 	body := func(inst int64) []byte {
 		return []byte(fmt.Sprintf(`{"action":"unsuspend","installation":{"id":%d}}`, inst))
 	}
@@ -785,7 +795,7 @@ func TestSyncRepoInFlightIsSkippedAndRetried(t *testing.T) {
 	fake.set("acme/api", &fakeRepo{})
 	fake.set("acme/web", &fakeRepo{})
 
-	m := NewManager(client, q, nil)
+	m := markStarted(NewManager(client, q, nil))
 	k := repoKey{installationID: inst, repo: acmeAPI}
 	m.syncing[k] = true
 	res := m.SyncRepos(context.Background(), inst, []RepoRef{acmeAPI, acmeWeb})
@@ -826,7 +836,7 @@ func TestRequestSweepIfStaleHonoursRecentFullSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, client := newFakeGitHub(t)
-	m := NewManager(client, q, nil)
+	m := markStarted(NewManager(client, q, nil))
 	if m.RequestSweepIfStale(ctx, ws) {
 		t.Fatal("sweep requested right after a full sync")
 	}
@@ -849,7 +859,7 @@ func TestRequestSweepIgnoresFreshness(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, client := newFakeGitHub(t)
-	m := NewManager(client, q, nil)
+	m := markStarted(NewManager(client, q, nil))
 	if m.RequestSweepIfStale(ctx, ws) {
 		t.Fatal("fresh workspace reported a pending sync")
 	}
@@ -860,5 +870,122 @@ func TestRequestSweepIgnoresFreshness(t *testing.T) {
 	defer m.mu.Unlock()
 	if !m.queued[job{kind: jobSweep, installationID: inst}] {
 		t.Fatal("sweep not queued")
+	}
+}
+
+func TestManagerNotStartedQueuesNothing(t *testing.T) {
+	q, pool := newTestQueries(t)
+	inst := randomInstallationID()
+	ws := bindInstallation(t, pool, inst)
+	_, client := newFakeGitHub(t)
+	m := NewManager(client, q, nil)
+	ctx := context.Background()
+
+	// Without workers a queued sweep would never run and the page would show
+	// a sync pending forever.
+	if m.RequestSweepIfStale(ctx, ws) {
+		t.Fatal("RequestSweepIfStale reported pending before Start")
+	}
+	if m.RequestSweep(ctx, ws) {
+		t.Fatal("RequestSweep reported pending before Start")
+	}
+	m.Notify(ctx, "installation", []byte(fmt.Sprintf(`{"action":"created","installation":{"id":%d}}`, inst)))
+	m.mu.Lock()
+	queued := len(m.queued)
+	m.mu.Unlock()
+	if queued != 0 || len(m.queue) != 0 {
+		t.Fatalf("jobs queued before Start: %d (channel %d)", queued, len(m.queue))
+	}
+
+	markStarted(m)
+	if !m.RequestSweepIfStale(ctx, ws) {
+		t.Fatal("RequestSweepIfStale did not queue a sweep once started")
+	}
+}
+
+func TestBackfillEveryRepoFailingIsNotRecorded(t *testing.T) {
+	q, pool := newTestQueries(t)
+	inst := randomInstallationID()
+	bindInstallation(t, pool, inst)
+	fake, client := newFakeGitHub(t)
+	fake.set("acme/api", &fakeRepo{fail: true})
+	fake.set("acme/web", &fakeRepo{fail: true})
+
+	m := markStarted(NewManager(client, q, nil))
+	ctx := context.Background()
+	if err := m.Backfill(ctx, inst); err == nil {
+		t.Fatal("Backfill succeeded although every repo failed")
+	}
+	if st, err := q.GetPRHubSyncState(ctx, inst); err == nil && st.BackfilledAt.Valid {
+		t.Fatal("backfilled_at recorded although no history pass succeeded")
+	}
+	// The next tick backfills the installation again.
+	m.sweepAll(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.queued[job{kind: jobBackfill, installationID: inst}] {
+		t.Fatal("backfill not queued again")
+	}
+}
+
+func TestSweepClosesRowsOfReposNoLongerListed(t *testing.T) {
+	q, pool := newTestQueries(t)
+	inst := randomInstallationID()
+	ws := bindInstallation(t, pool, inst)
+	seedOpen(t, q, ws, inst, "Acme/Api", 1)
+	seedOpen(t, q, ws, inst, "acme/gone", 2)
+	// The same repo synced through another installation is not this sweep's.
+	seedOpen(t, q, ws, randomInstallationID(), "acme/other", 3)
+	fake, client := newFakeGitHub(t)
+	// Rows keep GitHub's case; the listed set is compared case-insensitively.
+	fake.set("Acme/Api", &fakeRepo{open: []string{prNode(1, "OPEN", time.Now())}})
+
+	rec := newChangeRecorder()
+	m := NewManager(client, q, rec.fn)
+	m.SetStaleForTesting(ws, []RepoRef{{Owner: "acme", Name: "gone"}, {Owner: "Acme", Name: "Api"}})
+	m.sweepInstallation(context.Background(), inst)
+
+	if row, _ := getRow(t, q, ws, "acme/gone", 2); row.State != "closed" || !row.ClosedAt.Valid {
+		t.Fatalf("unlisted repo row = %+v, want closed", row)
+	}
+	if row, _ := getRow(t, q, ws, "Acme/Api", 1); row.State != "open" {
+		t.Fatalf("listed repo row = %+v, want open", row)
+	}
+	if row, _ := getRow(t, q, ws, "acme/other", 3); row.State != "open" {
+		t.Fatalf("other installation's row = %+v, want open", row)
+	}
+	if got := m.StaleRepos(ws); len(got) != 0 {
+		t.Fatalf("StaleRepos = %v, want the unlisted repo's mark dropped and the listed one cleared by its sync", got)
+	}
+	if rec.count() == 0 {
+		t.Fatal("onChanged not called for the closed rows")
+	}
+}
+
+func TestNotifyInstallationDeletedClosesRows(t *testing.T) {
+	q, pool := newTestQueries(t)
+	inst := randomInstallationID()
+	ws := bindInstallation(t, pool, inst)
+	seedOpen(t, q, ws, inst, "acme/api", 1)
+	other := randomInstallationID()
+	seedOpen(t, q, ws, other, "acme/web", 2)
+	_, client := newFakeGitHub(t)
+
+	rec := newChangeRecorder()
+	m := NewManager(client, q, rec.fn)
+	m.SetStaleForTesting(ws, []RepoRef{acmeAPI, acmeWeb})
+	m.Notify(context.Background(), "installation", []byte(fmt.Sprintf(`{"action":"deleted","installation":{"id":%d}}`, inst)))
+
+	if row, _ := getRow(t, q, ws, "acme/api", 1); row.State != "closed" || !row.ClosedAt.Valid {
+		t.Fatalf("removed installation's row = %+v, want closed", row)
+	}
+	if row, _ := getRow(t, q, ws, "acme/web", 2); row.State != "open" {
+		t.Fatalf("other installation's row = %+v, want open", row)
+	}
+	if got := m.StaleRepos(ws); !slices.Equal(got, []string{"acme/web"}) {
+		t.Fatalf("StaleRepos = %v, want [acme/web]", got)
+	}
+	if rec.count() != 1 {
+		t.Fatalf("onChanged calls = %d, want 1", rec.count())
 	}
 }

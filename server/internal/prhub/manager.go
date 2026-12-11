@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -199,10 +200,11 @@ func (m *Manager) run(ctx context.Context, j job) {
 
 // enqueue adds a job unless the same job is already queued. A sweep or
 // backfill that is running also absorbs a duplicate; a repo job does not, so
-// an event during a repo sync leaves one more sync behind.
+// an event during a repo sync leaves one more sync behind. Before Start has
+// run there are no workers, so nothing is queued.
 func (m *Manager) enqueue(j job) {
 	m.mu.Lock()
-	if m.queued[j] || (j.kind != jobRepo && m.running[j]) {
+	if !m.started || m.queued[j] || (j.kind != jobRepo && m.running[j]) {
 		m.mu.Unlock()
 		return
 	}
@@ -242,8 +244,13 @@ func (m *Manager) Notify(ctx context.Context, event string, body []byte) {
 	}
 	id := p.Installation.ID
 	if event == "installation" {
-		// A removed or suspended installation cannot mint tokens.
-		if p.Action == "deleted" || p.Action == "suspend" {
+		// A removed installation's rows will never sync again, so they are
+		// closed. A removed or suspended installation cannot mint tokens.
+		if p.Action == "deleted" {
+			m.closeInstallation(ctx, id)
+			return
+		}
+		if p.Action == "suspend" {
 			return
 		}
 		// Re-backfill only an installation that has not been backfilled;
@@ -285,9 +292,9 @@ func (m *Manager) debounceRepo(j job) {
 
 // RequestSweepIfStale enqueues a sweep of the workspace's installations when
 // its newest row is older than a minute, and reports whether a sync for them
-// is queued or running.
+// is queued or running. It is false until Start has run.
 func (m *Manager) RequestSweepIfStale(ctx context.Context, workspaceID pgtype.UUID) (pending bool) {
-	if !m.Enabled() {
+	if !m.Enabled() || !m.isStarted() {
 		return false
 	}
 	ids, ok := m.workspaceInstallations(ctx, workspaceID)
@@ -316,9 +323,9 @@ func (m *Manager) RequestSweepIfStale(ctx context.Context, workspaceID pgtype.UU
 
 // RequestSweep enqueues a sweep of every installation bound to the workspace
 // regardless of staleness, and reports whether a sync for them is queued or
-// running. It is false when the manager is disabled.
+// running. It is false when the manager is disabled or not started.
 func (m *Manager) RequestSweep(ctx context.Context, workspaceID pgtype.UUID) (pending bool) {
-	if !m.Enabled() {
+	if !m.Enabled() || !m.isStarted() {
 		return false
 	}
 	ids, ok := m.workspaceInstallations(ctx, workspaceID)
@@ -329,6 +336,12 @@ func (m *Manager) RequestSweep(ctx context.Context, workspaceID pgtype.UUID) (pe
 		m.enqueue(job{kind: jobSweep, installationID: id})
 	}
 	return m.busy(ids)
+}
+
+func (m *Manager) isStarted() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.started
 }
 
 // workspaceInstallations lists the workspace's GitHub installation ids; ok is
@@ -403,6 +416,7 @@ func (m *Manager) sweepInstallation(ctx context.Context, id int64) {
 		m.logRepoListErr(id, err)
 		return
 	}
+	m.closeUnlisted(ctx, id, repos)
 	if _, synced := m.syncRepos(ctx, id, repos, time.Time{}); !synced {
 		return
 	}
@@ -410,6 +424,56 @@ func (m *Manager) sweepInstallation(ctx context.Context, id int64) {
 		InstallationID: id, LastFullSyncAt: pgtype.Timestamptz{Time: m.now(), Valid: true},
 	}); err != nil {
 		slog.Warn("prhub: record sync state failed", "installation_id", id, "err", err.Error())
+	}
+}
+
+// closeUnlisted closes, in every workspace bound to the installation, the open
+// rows of repos the installation no longer lists (removed from the App's repo
+// selection, renamed or transferred), and drops their stale marks.
+func (m *Manager) closeUnlisted(ctx context.Context, id int64, repos []RepoRef) {
+	workspaces, err := m.queries.ListPRHubWorkspacesForInstallation(ctx, id)
+	if err != nil {
+		slog.Warn("prhub: list workspaces failed", "installation_id", id, "err", err.Error())
+		return
+	}
+	listed := make([]string, 0, len(repos))
+	for _, r := range repos {
+		listed = append(listed, strings.ToLower(r.String()))
+	}
+	for _, ws := range workspaces {
+		closed, err := m.queries.ClosePRHubPullRequestsOutsideRepos(ctx, db.ClosePRHubPullRequestsOutsideReposParams{
+			WorkspaceID: ws, InstallationID: id, Repos: listed,
+		})
+		if err != nil {
+			slog.Warn("prhub: close unlisted repos failed", "installation_id", id, "err", err.Error())
+			continue
+		}
+		m.dropStale(ws, func(r RepoRef) bool { return !slices.Contains(listed, strings.ToLower(r.String())) })
+		if len(closed) > 0 && m.onChanged != nil {
+			m.onChanged(ctx, ws)
+		}
+	}
+}
+
+// closeInstallation closes every open row synced through a removed
+// installation, in every workspace, and drops the stale marks of the repos it
+// closed.
+func (m *Manager) closeInstallation(ctx context.Context, id int64) {
+	rows, err := m.queries.ClosePRHubInstallationPullRequests(ctx, id)
+	if err != nil {
+		slog.Warn("prhub: close removed installation failed", "installation_id", id, "err", err.Error())
+		return
+	}
+	closed := map[[16]byte][]string{}
+	for _, r := range rows {
+		closed[r.WorkspaceID.Bytes] = append(closed[r.WorkspaceID.Bytes], strings.ToLower(r.RepoOwner+"/"+r.RepoName))
+	}
+	for wsBytes, repos := range closed {
+		ws := pgtype.UUID{Bytes: wsBytes, Valid: true}
+		m.dropStale(ws, func(r RepoRef) bool { return slices.Contains(repos, strings.ToLower(r.String())) })
+		if m.onChanged != nil {
+			m.onChanged(ctx, ws)
+		}
 	}
 }
 
@@ -489,6 +553,21 @@ func (m *Manager) StaleRepos(workspaceID pgtype.UUID) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// dropStale clears the workspace's stale marks for the repos drop matches.
+func (m *Manager) dropStale(workspaceID pgtype.UUID, drop func(RepoRef) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	set := m.stale[workspaceID.Bytes]
+	for repo := range set {
+		if drop(repo) {
+			delete(set, repo)
+		}
+	}
+	if len(set) == 0 {
+		delete(m.stale, workspaceID.Bytes)
+	}
 }
 
 // recordStale stores the outcome of one workspace's sync per repo.

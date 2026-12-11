@@ -112,6 +112,9 @@ type prHubFixture struct {
 	f      *testutil.Fixture
 	ws     string
 	wsUUID pgtype.UUID
+	// inst is the GitHub installation bound to the workspace; seeded rows
+	// carry it, since the hub lists only rows of bound installations.
+	inst int64
 }
 
 func newPRHubFixture(t *testing.T, manager *prhub.Manager) *prHubFixture {
@@ -123,6 +126,10 @@ func newPRHubFixture(t *testing.T, manager *prhub.Manager) *prHubFixture {
 	})
 	f.Cleanup(t, `DELETE FROM pr_hub_pull_request WHERE workspace_id = $1`, f.WorkspaceID)
 	f.Cleanup(t, `DELETE FROM pr_hub_hidden_repo WHERE workspace_id = $1`, f.WorkspaceID)
+	inst := 9_000_000_000 + time.Now().UnixNano()%1_000_000_000
+	f.Exec(t, `INSERT INTO github_installation (workspace_id, installation_id, account_login, account_type)
+		VALUES ($1, $2, 'acme', 'Organization')`, f.WorkspaceID, inst)
+	f.Cleanup(t, `DELETE FROM github_installation WHERE workspace_id = $1`, f.WorkspaceID)
 	// Registered in this order so the link rows (found through their PR rows,
 	// which outlive the issues the test body deleted earlier) go first.
 	f.Cleanup(t, `DELETE FROM github_pull_request WHERE workspace_id = $1`, f.WorkspaceID)
@@ -133,7 +140,7 @@ func newPRHubFixture(t *testing.T, manager *prhub.Manager) *prHubFixture {
 	t.Cleanup(func() { testHandler.PRHub = orig })
 	withFeatureFlag(t, testHandler, featureflags.PRHub, true)
 
-	return &prHubFixture{f: f, ws: f.WorkspaceID, wsUUID: parseUUID(f.WorkspaceID)}
+	return &prHubFixture{f: f, ws: f.WorkspaceID, wsUUID: parseUUID(f.WorkspaceID), inst: inst}
 }
 
 func (p *prHubFixture) seedPR(t *testing.T, repo string, number int, state, head, author string, updatedAgo time.Duration) {
@@ -142,10 +149,10 @@ func (p *prHubFixture) seedPR(t *testing.T, repo string, number int, state, head
 	p.f.Exec(t, `INSERT INTO pr_hub_pull_request
 		(workspace_id, installation_id, repo_owner, repo_name, number, node_id, title, url, state,
 		 author_login, author_type, head_ref, head_sha, base_ref, gh_created_at, gh_updated_at)
-		VALUES ($1, 1, $2, $3, $4, 'node', $5, $6, $7, $8, 'User', $9, 'abc123', 'main', now() - interval '10 days', now() - $10::interval)`,
+		VALUES ($1, $11, $2, $3, $4, 'node', $5, $6, $7, $8, 'User', $9, 'abc123', 'main', now() - interval '10 days', now() - $10::interval)`,
 		p.ws, owner, name, number, fmt.Sprintf("PR %s#%d", repo, number),
 		fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), state, author, head,
-		fmt.Sprintf("%d seconds", int(updatedAgo.Seconds())))
+		fmt.Sprintf("%d seconds", int(updatedAgo.Seconds())), p.inst)
 }
 
 func (p *prHubFixture) list(t *testing.T, userID string) PRHubListResponse {
@@ -237,6 +244,69 @@ func TestListPullRequests(t *testing.T) {
 	}
 	if resp.StaleRepos == nil || len(resp.StaleRepos) != 0 {
 		t.Fatalf("stale_repos = %v, want empty", resp.StaleRepos)
+	}
+}
+
+// insights reads the workspace-wide insights as the default test user.
+func (p *prHubFixture) insights(t *testing.T) PRHubInsightsResponse {
+	t.Helper()
+	req := newRequest(http.MethodGet, "/api/pull-requests/insights", nil)
+	req.Header.Set("X-Workspace-ID", p.ws)
+	rec := httptest.NewRecorder()
+	testHandler.GetPullRequestInsights(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GetPullRequestInsights: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp PRHubInsightsResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+// A hidden repo is stored lowercase while rows keep GitHub's case, so hiding
+// must match case-insensitively in both the list and insights.
+func TestHiddenRepoMatchesMixedCaseRows(t *testing.T) {
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	p.f.Member(t, p.ws, testUserID, "owner")
+	p.seedPR(t, "AcmeCorp/Api", 1, "open", "feature/a", "octocat", time.Hour)
+	p.seedPR(t, "acme/web", 2, "open", "feature/b", "octocat", time.Hour)
+	if rec := p.putHidden(testUserID, []string{"AcmeCorp/Api"}); rec.Code != http.StatusOK {
+		t.Fatalf("PUT hidden-repos: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := p.getHidden(t, p.ws); !slices.Equal(got, []string{"acmecorp/api"}) {
+		t.Fatalf("hidden repos = %v, want [acmecorp/api]", got)
+	}
+
+	resp := p.list(t, "")
+	if len(resp.Items) != 1 || resp.Items[0].Repo != "acme/web" {
+		t.Fatalf("items = %+v, want only acme/web", resp.Items)
+	}
+	if in := p.insights(t); in.Headline.Open != 1 {
+		t.Fatalf("insights open = %d, want 1 (hidden repo excluded)", in.Headline.Open)
+	}
+}
+
+// Rows synced through an installation no longer bound to the workspace are
+// left out of the list and insights.
+func TestListPullRequestsSkipsUnboundInstallations(t *testing.T) {
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	p.seedPR(t, "acme/api", 1, "open", "feature/a", "octocat", time.Hour)
+	p.seedPR(t, "acme/web", 2, "open", "feature/b", "octocat", time.Hour)
+	p.f.Exec(t, `UPDATE pr_hub_pull_request SET installation_id = $2 WHERE workspace_id = $1 AND repo_name = 'web'`, p.ws, p.inst+1)
+
+	resp := p.list(t, "")
+	if len(resp.Items) != 1 || resp.Items[0].Repo != "acme/api" {
+		t.Fatalf("items = %+v, want only acme/api", resp.Items)
+	}
+	if in := p.insights(t); in.Headline.Open != 1 {
+		t.Fatalf("insights open = %d, want 1", in.Headline.Open)
+	}
+
+	// Unbinding the workspace's installation hides the rest.
+	p.f.Exec(t, `DELETE FROM github_installation WHERE workspace_id = $1`, p.ws)
+	if resp := p.list(t, ""); len(resp.Items) != 0 {
+		t.Fatalf("items after unbinding = %+v, want none", resp.Items)
 	}
 }
 
@@ -382,9 +452,9 @@ func TestInsightsEndpointRepoScope(t *testing.T) {
 		p.f.Exec(t, `INSERT INTO pr_hub_pull_request
 			(workspace_id, installation_id, repo_owner, repo_name, number, node_id, title, url, state,
 			 author_login, author_type, head_ref, head_sha, base_ref, gh_created_at, gh_updated_at, merged_at, first_review_at)
-			VALUES ($1, 1, $2, $3, $4, 'node', 'PR', 'https://github.com/x/y/pull/1', $5,
+			VALUES ($1, $9, $2, $3, $4, 'node', 'PR', 'https://github.com/x/y/pull/1', $5,
 			 'octocat', 'User', 'feature', 'abc123', 'main', $6, now(), $7, $8)`,
-			p.ws, owner, name, number, state, created, nullable(merged), nullable(reviewed))
+			p.ws, owner, name, number, state, created, nullable(merged), nullable(reviewed), p.inst)
 	}
 	seed("acme/api", 1, "open", days(10), none, none)
 	seed("acme/api", 2, "draft", monday, none, none)
@@ -887,7 +957,7 @@ func TestLinkCreatesMirrorRowWhenMissing(t *testing.T) {
 	var installation int64
 	p.f.QueryRow(t, `SELECT state, branch, html_url, installation_id FROM github_pull_request WHERE id = $1`, ids[0]).
 		Scan(&state, &branch, &url, &installation)
-	if state != "open" || branch != "feature/fix-login" || url != "https://github.com/acme/api/pull/12" || installation != 1 {
+	if state != "open" || branch != "feature/fix-login" || url != "https://github.com/acme/api/pull/12" || installation != p.inst {
 		t.Fatalf("mirror row = state %q branch %q url %q installation %d", state, branch, url, installation)
 	}
 	if !p.linked(t, issue, ids[0]) {

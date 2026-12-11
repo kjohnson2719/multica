@@ -11,6 +11,86 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const closePRHubInstallationPullRequests = `-- name: ClosePRHubInstallationPullRequests :many
+UPDATE pr_hub_pull_request
+SET state = 'closed', closed_at = COALESCE(closed_at, now())
+WHERE installation_id = $1
+  AND state IN ('open', 'draft')
+RETURNING workspace_id, repo_owner, repo_name
+`
+
+type ClosePRHubInstallationPullRequestsRow struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	RepoOwner   string      `json:"repo_owner"`
+	RepoName    string      `json:"repo_name"`
+}
+
+// Closes every open row synced through a removed installation, in every
+// workspace. Returns the rows closed.
+func (q *Queries) ClosePRHubInstallationPullRequests(ctx context.Context, installationID int64) ([]ClosePRHubInstallationPullRequestsRow, error) {
+	rows, err := q.db.Query(ctx, closePRHubInstallationPullRequests, installationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClosePRHubInstallationPullRequestsRow{}
+	for rows.Next() {
+		var i ClosePRHubInstallationPullRequestsRow
+		if err := rows.Scan(&i.WorkspaceID, &i.RepoOwner, &i.RepoName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const closePRHubPullRequestsOutsideRepos = `-- name: ClosePRHubPullRequestsOutsideRepos :many
+UPDATE pr_hub_pull_request
+SET state = 'closed', closed_at = COALESCE(closed_at, now())
+WHERE workspace_id = $1
+  AND installation_id = $2
+  AND state IN ('open', 'draft')
+  AND NOT (lower(repo_owner || '/' || repo_name) = ANY($3::text[]))
+RETURNING repo_owner, repo_name
+`
+
+type ClosePRHubPullRequestsOutsideReposParams struct {
+	WorkspaceID    pgtype.UUID `json:"workspace_id"`
+	InstallationID int64       `json:"installation_id"`
+	Repos          []string    `json:"repos"`
+}
+
+type ClosePRHubPullRequestsOutsideReposRow struct {
+	RepoOwner string `json:"repo_owner"`
+	RepoName  string `json:"repo_name"`
+}
+
+// Closes the installation's open rows in the workspace whose repo is not in
+// repos (lowercase "owner/name"): the App no longer sees that repo. Returns
+// the repos closed.
+func (q *Queries) ClosePRHubPullRequestsOutsideRepos(ctx context.Context, arg ClosePRHubPullRequestsOutsideReposParams) ([]ClosePRHubPullRequestsOutsideReposRow, error) {
+	rows, err := q.db.Query(ctx, closePRHubPullRequestsOutsideRepos, arg.WorkspaceID, arg.InstallationID, arg.Repos)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClosePRHubPullRequestsOutsideReposRow{}
+	for rows.Next() {
+		var i ClosePRHubPullRequestsOutsideReposRow
+		if err := rows.Scan(&i.RepoOwner, &i.RepoName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createPRHubSavedView = `-- name: CreatePRHubSavedView :one
 INSERT INTO pr_hub_saved_view (workspace_id, created_by, name, filters, position)
 VALUES ($1, $2, $3, $4, $5)
@@ -379,12 +459,21 @@ WHERE pr.workspace_id = $1
   AND NOT EXISTS (
       SELECT 1 FROM pr_hub_hidden_repo h
       WHERE h.workspace_id = pr.workspace_id
-        AND h.repo_owner = pr.repo_owner
-        AND h.repo_name = pr.repo_name
+        AND lower(h.repo_owner) = lower(pr.repo_owner)
+        AND lower(h.repo_name) = lower(pr.repo_name)
+  )
+  AND EXISTS (
+      SELECT 1 FROM github_installation gi
+      WHERE gi.workspace_id = pr.workspace_id
+        AND gi.installation_id = pr.installation_id
   )
 ORDER BY pr.gh_updated_at DESC
 `
 
+// Hidden repos match case-insensitively: they are stored lowercase while rows
+// keep GitHub's case. Rows of an installation no longer bound to the workspace
+// are left out; reading the upstream installation table here is allowed, the
+// hub schema itself does not reference it.
 func (q *Queries) ListPRHubOpenPullRequests(ctx context.Context, workspaceID pgtype.UUID) ([]PrHubPullRequest, error) {
 	rows, err := q.db.Query(ctx, listPRHubOpenPullRequests, workspaceID)
 	if err != nil {
@@ -444,8 +533,13 @@ WHERE pr.workspace_id = $1
   AND NOT EXISTS (
       SELECT 1 FROM pr_hub_hidden_repo h
       WHERE h.workspace_id = pr.workspace_id
-        AND h.repo_owner = pr.repo_owner
-        AND h.repo_name = pr.repo_name
+        AND lower(h.repo_owner) = lower(pr.repo_owner)
+        AND lower(h.repo_name) = lower(pr.repo_name)
+  )
+  AND EXISTS (
+      SELECT 1 FROM github_installation gi
+      WHERE gi.workspace_id = pr.workspace_id
+        AND gi.installation_id = pr.installation_id
   )
 ORDER BY pr.gh_created_at DESC
 `
@@ -455,6 +549,7 @@ type ListPRHubPullRequestsSinceParams struct {
 	Since       pgtype.Timestamptz `json:"since"`
 }
 
+// Filters hidden repos and unbound installations as ListPRHubOpenPullRequests.
 func (q *Queries) ListPRHubPullRequestsSince(ctx context.Context, arg ListPRHubPullRequestsSinceParams) ([]PrHubPullRequest, error) {
 	rows, err := q.db.Query(ctx, listPRHubPullRequestsSince, arg.WorkspaceID, arg.Since)
 	if err != nil {

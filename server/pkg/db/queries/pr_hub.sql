@@ -63,18 +63,28 @@ SELECT up.*, NOT EXISTS (
 FROM up;
 
 -- name: ListPRHubOpenPullRequests :many
+-- Hidden repos match case-insensitively: they are stored lowercase while rows
+-- keep GitHub's case. Rows of an installation no longer bound to the workspace
+-- are left out; reading the upstream installation table here is allowed, the
+-- hub schema itself does not reference it.
 SELECT pr.* FROM pr_hub_pull_request pr
 WHERE pr.workspace_id = $1
   AND pr.state IN ('open', 'draft')
   AND NOT EXISTS (
       SELECT 1 FROM pr_hub_hidden_repo h
       WHERE h.workspace_id = pr.workspace_id
-        AND h.repo_owner = pr.repo_owner
-        AND h.repo_name = pr.repo_name
+        AND lower(h.repo_owner) = lower(pr.repo_owner)
+        AND lower(h.repo_name) = lower(pr.repo_name)
+  )
+  AND EXISTS (
+      SELECT 1 FROM github_installation gi
+      WHERE gi.workspace_id = pr.workspace_id
+        AND gi.installation_id = pr.installation_id
   )
 ORDER BY pr.gh_updated_at DESC;
 
 -- name: ListPRHubPullRequestsSince :many
+-- Filters hidden repos and unbound installations as ListPRHubOpenPullRequests.
 SELECT pr.* FROM pr_hub_pull_request pr
 WHERE pr.workspace_id = $1
   AND (pr.gh_created_at >= sqlc.arg(since)::timestamptz
@@ -83,8 +93,13 @@ WHERE pr.workspace_id = $1
   AND NOT EXISTS (
       SELECT 1 FROM pr_hub_hidden_repo h
       WHERE h.workspace_id = pr.workspace_id
-        AND h.repo_owner = pr.repo_owner
-        AND h.repo_name = pr.repo_name
+        AND lower(h.repo_owner) = lower(pr.repo_owner)
+        AND lower(h.repo_name) = lower(pr.repo_name)
+  )
+  AND EXISTS (
+      SELECT 1 FROM github_installation gi
+      WHERE gi.workspace_id = pr.workspace_id
+        AND gi.installation_id = pr.installation_id
   )
 ORDER BY pr.gh_created_at DESC;
 
@@ -103,6 +118,27 @@ WHERE workspace_id = $1
   AND repo_name = $3
   AND number = ANY(sqlc.arg(numbers)::int[])
   AND state IN ('open', 'draft');
+
+-- name: ClosePRHubPullRequestsOutsideRepos :many
+-- Closes the installation's open rows in the workspace whose repo is not in
+-- repos (lowercase "owner/name"): the App no longer sees that repo. Returns
+-- the repos closed.
+UPDATE pr_hub_pull_request
+SET state = 'closed', closed_at = COALESCE(closed_at, now())
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND installation_id = sqlc.arg(installation_id)
+  AND state IN ('open', 'draft')
+  AND NOT (lower(repo_owner || '/' || repo_name) = ANY(sqlc.arg(repos)::text[]))
+RETURNING repo_owner, repo_name;
+
+-- name: ClosePRHubInstallationPullRequests :many
+-- Closes every open row synced through a removed installation, in every
+-- workspace. Returns the rows closed.
+UPDATE pr_hub_pull_request
+SET state = 'closed', closed_at = COALESCE(closed_at, now())
+WHERE installation_id = $1
+  AND state IN ('open', 'draft')
+RETURNING workspace_id, repo_owner, repo_name;
 
 -- name: GetPRHubPullRequest :one
 -- Owner and name match case-insensitively, as GitHub resolves them.
