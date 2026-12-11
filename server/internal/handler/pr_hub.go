@@ -478,7 +478,7 @@ func (h *Handler) ReplacePRHubHiddenRepos(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req PRHubHiddenReposBody
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Repos == nil {
+	if err := decodePRHubBody(w, r, &req); err != nil || req.Repos == nil {
 		writeError(w, http.StatusBadRequest, "repos must be an array")
 		return
 	}
@@ -633,7 +633,7 @@ func (h *Handler) CreatePRHubSavedView(w http.ResponseWriter, r *http.Request) {
 		Name    string          `json:"name"`
 		Filters json.RawMessage `json:"filters"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodePRHubBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -714,12 +714,12 @@ func (h *Handler) UpdatePRHubSavedView(w http.ResponseWriter, r *http.Request) {
 		Filters  json.RawMessage `json:"filters"`
 		Position *int32          `json:"position"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodePRHubBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	params := db.UpdatePRHubSavedViewParams{
-		ID: view.ID, WorkspaceID: wsUUID, Name: view.Name, Filters: view.Filters, Position: view.Position,
+		ID: view.ID, WorkspaceID: wsUUID,
 	}
 	if req.Name != nil {
 		name, ok := parsePRHubViewName(*req.Name)
@@ -727,7 +727,7 @@ func (h *Handler) UpdatePRHubSavedView(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "name must be 1-60 characters")
 			return
 		}
-		params.Name = name
+		params.Name = pgtype.Text{String: name, Valid: true}
 	}
 	if req.Filters != nil {
 		filters, ok := parsePRHubViewFilters(req.Filters)
@@ -742,7 +742,7 @@ func (h *Handler) UpdatePRHubSavedView(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "position must not be negative")
 			return
 		}
-		params.Position = *req.Position
+		params.Position = pgtype.Int4{Int32: *req.Position, Valid: true}
 	}
 	updated, err := h.Queries.UpdatePRHubSavedView(ctx, params)
 	if err != nil {
@@ -777,4 +777,12 @@ func (h *Handler) DeletePRHubSavedView(w http.ResponseWriter, r *http.Request) {
 	}
 	h.publishPRHubChanged(ctx, wsUUID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// prHubMaxBodyBytes caps the JSON bodies of the hub write endpoints.
+const prHubMaxBodyBytes = 64 << 10
+
+// decodePRHubBody decodes a size-capped JSON request body into dst.
+func decodePRHubBody(w http.ResponseWriter, r *http.Request, dst any) error {
+	return json.NewDecoder(http.MaxBytesReader(w, r.Body, prHubMaxBodyBytes)).Decode(dst)
 }

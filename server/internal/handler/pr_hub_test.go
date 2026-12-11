@@ -655,6 +655,40 @@ func TestSavedViewOwnership(t *testing.T) {
 	if rec := p.viewCall(testHandler.UpdatePRHubSavedView, http.MethodPatch, other, map[string]any{"name": "Hijack"}, id); rec.Code != http.StatusForbidden {
 		t.Fatalf("other member PATCH: %d, want 403", rec.Code)
 	}
+	readView := func() map[string]any {
+		t.Helper()
+		list := p.viewCall(testHandler.ListPRHubSavedViews, http.MethodGet, other, nil, "")
+		var resp struct {
+			Views []map[string]any `json:"views"`
+		}
+		json.NewDecoder(list.Body).Decode(&resp)
+		for _, v := range resp.Views {
+			if v["id"] == id {
+				return v
+			}
+		}
+		t.Fatalf("view %s missing from %v", id, resp.Views)
+		return nil
+	}
+	if v := readView(); v["name"] != "Renamed" || v["filters"].(map[string]any)["status"] != "open" {
+		t.Fatalf("forbidden PATCH changed the view: %v", v)
+	}
+	// An admin may edit another member's view; omitted fields stay as stored.
+	rec = p.viewCall(testHandler.UpdatePRHubSavedView, http.MethodPatch, admin, map[string]any{"position": 5}, id)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin position PATCH: %d %s", rec.Code, rec.Body.String())
+	}
+	if v := readView(); v["position"].(float64) != 5 || v["name"] != "Renamed" || v["filters"].(map[string]any)["status"] != "open" {
+		t.Fatalf("position-only PATCH = %v, want position 5 with name and filters kept", v)
+	}
+	rec = p.viewCall(testHandler.UpdatePRHubSavedView, http.MethodPatch, admin,
+		map[string]any{"name": "Admin edit", "filters": map[string]string{"q": "fix"}}, id)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin PATCH: %d %s", rec.Code, rec.Body.String())
+	}
+	if v := readView(); v["name"] != "Admin edit" || v["position"].(float64) != 5 || v["filters"].(map[string]any)["q"] != "fix" || v["created_by"] != owner {
+		t.Fatalf("admin PATCH = %v", v)
+	}
 	if rec := p.viewCall(testHandler.DeletePRHubSavedView, http.MethodDelete, other, nil, id); rec.Code != http.StatusForbidden {
 		t.Fatalf("other member DELETE: %d, want 403", rec.Code)
 	}
@@ -721,5 +755,23 @@ func TestSavedViewRejectsUnknownFilterKeys(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("name %q: %d, want 400", name, rec.Code)
 		}
+	}
+}
+
+func TestPRHubWriteBodiesAreSizeCapped(t *testing.T) {
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	p.f.Cleanup(t, `DELETE FROM pr_hub_saved_view WHERE workspace_id = $1`, p.ws)
+	admin := p.user(t, "admin")
+	view := p.createView(t, admin, "Capped")["id"].(string)
+	pad := strings.Repeat("x", 70<<10)
+
+	if rec := p.putHidden(admin, []string{pad}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized PUT hidden-repos: %d, want 400", rec.Code)
+	}
+	if rec := p.viewCall(testHandler.CreatePRHubSavedView, http.MethodPost, admin, map[string]any{"name": pad, "filters": map[string]string{}}, ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized POST view: %d, want 400", rec.Code)
+	}
+	if rec := p.viewCall(testHandler.UpdatePRHubSavedView, http.MethodPatch, admin, map[string]any{"name": pad}, view); rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized PATCH view: %d, want 400", rec.Code)
 	}
 }

@@ -131,7 +131,8 @@ WHERE workspace_id = $1;
 
 -- name: InsertPRHubHiddenRepo :exec
 INSERT INTO pr_hub_hidden_repo (workspace_id, repo_owner, repo_name, hidden_by)
-VALUES ($1, $2, $3, $4);
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING;
 
 -- =====================
 -- PR hub: saved views
@@ -149,8 +150,11 @@ RETURNING *;
 
 -- name: UpdatePRHubSavedView :one
 UPDATE pr_hub_saved_view
-SET name = $3, filters = $4, position = $5, updated_at = now()
-WHERE id = $1 AND workspace_id = $2
+SET name = COALESCE(sqlc.narg(name), name),
+    filters = COALESCE(sqlc.narg(filters), filters),
+    position = COALESCE(sqlc.narg(position), position),
+    updated_at = now()
+WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id)
 RETURNING *;
 
 -- name: DeletePRHubSavedView :execrows

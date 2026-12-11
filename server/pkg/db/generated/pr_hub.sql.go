@@ -190,6 +190,7 @@ func (q *Queries) GetPRHubSyncState(ctx context.Context, installationID int64) (
 const insertPRHubHiddenRepo = `-- name: InsertPRHubHiddenRepo :exec
 INSERT INTO pr_hub_hidden_repo (workspace_id, repo_owner, repo_name, hidden_by)
 VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING
 `
 
 type InsertPRHubHiddenRepoParams struct {
@@ -638,26 +639,29 @@ func (q *Queries) PrunePRHubHistory(ctx context.Context, before pgtype.Timestamp
 
 const updatePRHubSavedView = `-- name: UpdatePRHubSavedView :one
 UPDATE pr_hub_saved_view
-SET name = $3, filters = $4, position = $5, updated_at = now()
-WHERE id = $1 AND workspace_id = $2
+SET name = COALESCE($1, name),
+    filters = COALESCE($2, filters),
+    position = COALESCE($3, position),
+    updated_at = now()
+WHERE id = $4 AND workspace_id = $5
 RETURNING id, workspace_id, created_by, name, filters, position, created_at, updated_at
 `
 
 type UpdatePRHubSavedViewParams struct {
+	Name        pgtype.Text `json:"name"`
+	Filters     []byte      `json:"filters"`
+	Position    pgtype.Int4 `json:"position"`
 	ID          pgtype.UUID `json:"id"`
 	WorkspaceID pgtype.UUID `json:"workspace_id"`
-	Name        string      `json:"name"`
-	Filters     []byte      `json:"filters"`
-	Position    int32       `json:"position"`
 }
 
 func (q *Queries) UpdatePRHubSavedView(ctx context.Context, arg UpdatePRHubSavedViewParams) (PrHubSavedView, error) {
 	row := q.db.QueryRow(ctx, updatePRHubSavedView,
-		arg.ID,
-		arg.WorkspaceID,
 		arg.Name,
 		arg.Filters,
 		arg.Position,
+		arg.ID,
+		arg.WorkspaceID,
 	)
 	var i PrHubSavedView
 	err := row.Scan(
