@@ -1,0 +1,22 @@
+# TrueNAS override for docker-compose.selfhost.yml (see TRUENAS.md).
+#
+# Points the stack at this fork's GHCR images and publishes the web and API
+# ports on MULTICA_BIND_IP instead of 127.0.0.1, so other machines on the LAN
+# can reach them. Set MULTICA_BIND_IP to the NAS's LAN address; do not port
+# forward these to the internet — put a TLS reverse proxy in front instead.
+#
+# Requires Docker Compose 2.24+ for the !override tag.
+
+services:
+  backend:
+    image: ${MULTICA_BACKEND_IMAGE:-ghcr.io/kjohnson2719/multica-backend}:${MULTICA_IMAGE_TAG:-latest}
+    ports: !override
+      - "${MULTICA_BIND_IP:-0.0.0.0}:${BACKEND_PORT:-8080}:8080"
+
+  frontend:
+    image: ${MULTICA_WEB_IMAGE:-ghcr.io/kjohnson2719/multica-web}:${MULTICA_IMAGE_TAG:-latest}
+    ports: !override
+      - "${MULTICA_BIND_IP:-0.0.0.0}:${FRONTEND_PORT:-3000}:3000"
+
+  collab:
+    image: ${MULTICA_COLLAB_IMAGE:-ghcr.io/kjohnson2719/multica-collab}:${MULTICA_IMAGE_TAG:-latest}

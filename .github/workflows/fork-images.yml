@@ -1,0 +1,111 @@
+name: Fork images
+
+# Builds the self-host images on every push to main of this fork and pushes
+# them to GHCR, so a server (e.g. TrueNAS) can pull your latest changes:
+#
+#   ghcr.io/<owner>/multica-backend:main   (moving tag, always the newest main)
+#   ghcr.io/<owner>/multica-backend:sha-<short-sha>   (immutable, per commit)
+#   ...same for multica-web and multica-collab.
+#
+# Versioned multi-arch images (vX.Y.Z + latest) still come from release.yml
+# when you push a version tag. This workflow never runs on the upstream repo.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - ".github/ISSUE_TEMPLATE/**"
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Platforms to build (comma separated)
+        required: false
+        default: linux/amd64
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+# A newer push to main supersedes an in-flight build of an older one.
+concurrency:
+  group: fork-images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository_owner != 'multica-ai'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: backend
+            file: Dockerfile
+            title: Multica Backend
+          - name: web
+            file: Dockerfile.web
+            title: Multica Web
+          - name: collab
+            file: Dockerfile.collab
+            title: Multica Collab
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compute version
+        id: version
+        run: echo "version=main-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Compute image tags and labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          # GHCR image names must be lowercase.
+          images: ghcr.io/${{ github.repository_owner }}/multica-${{ matrix.name }}
+          flavor: |
+            latest=false
+          tags: |
+            type=raw,value=main
+            type=sha,prefix=sha-
+          labels: |
+            org.opencontainers.image.title=${{ matrix.title }}
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          pull: true
+          push: true
+          platforms: ${{ inputs.platforms || 'linux/amd64' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=fork-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=fork-${{ matrix.name }}
+          # Each Dockerfile ignores the args it does not declare.
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            COMMIT=${{ github.sha }}
+            NEXT_PUBLIC_APP_VERSION=${{ steps.version.outputs.version }}
+
+      - name: Summary
+        run: |
+          {
+            echo "### multica-${{ matrix.name }}"
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,110 @@
+name: Fork release
+
+# Publishes a GitHub Release (CLI binaries + changelog) for this fork.
+#
+# release.yml already runs on a version tag push (vX.Y.Z): it tests the Go
+# server, then pushes multi-arch images tagged vX.Y.Z (and `latest` for stable
+# tags) to ghcr.io/<owner>. Its GoReleaser job only runs upstream because it
+# also publishes the upstream Homebrew tap. This workflow fills that gap for
+# the fork, and only after that Release run has succeeded, so a GitHub Release
+# always has matching images behind it.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to publish a GitHub Release for (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-release-${{ github.event.workflow_run.head_branch || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  github-release:
+    if: >-
+      github.repository_owner != 'multica-ai' && (
+        github.event_name == 'workflow_dispatch' || (
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push'
+        )
+      )
+    runs-on: ubuntu-latest
+    env:
+      # For a tag push, workflow_run.head_branch is the tag name.
+      TAG: ${{ github.event.workflow_run.head_branch || inputs.tag }}
+    steps:
+      - name: Validate tag
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Expected a vX.Y.Z tag, got '$TAG'."
+            exit 1
+          fi
+
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "~1.27.4"
+          check-latest: true
+          cache-dependency-path: server/go.sum
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          # The Homebrew formula targets the upstream tap; skip it on the fork.
+          args: release --clean --skip=homebrew
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ env.TAG }}
+          # Referenced by the (skipped) brews template; must exist.
+          HOMEBREW_TAP_GITHUB_TOKEN: unused
+
+      - name: Mark release as Latest or pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # .goreleaser.yml sets make_latest: false for the upstream promotion
+          # gate; the fork has no Desktop gate, so mark it here.
+          if [[ "$TAG" == *-* ]]; then
+            gh release edit "$TAG" --prerelease
+          else
+            gh release edit "$TAG" --latest
+          fi
+
+      - name: Add image references to the release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          owner="${OWNER,,}"
+          notes="$(gh release view "$TAG" --json body --jq .body)"
+          # Re-runs must not prepend the block twice.
+          if grep -q '^## Docker images' <<< "$notes"; then
+            exit 0
+          fi
+          {
+            echo "## Docker images"
+            echo
+            echo '```'
+            for image in backend web collab; do
+              echo "ghcr.io/${owner}/multica-${image}:${TAG}"
+            done
+            echo '```'
+            echo
+            printf '%s\n' "$notes"
+          } > notes.md
+          gh release edit "$TAG" --notes-file notes.md
