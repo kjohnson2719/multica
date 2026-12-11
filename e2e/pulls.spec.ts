@@ -1,11 +1,12 @@
 import { test, expect } from "@playwright/test";
 import pg from "pg";
-import { TestApiClient } from "./fixtures";
+import { API_BASE, TestApiClient } from "./fixtures";
 import { appRail } from "./helpers";
 
-// Needs the servers started with the deployment flag on: FF_PR_HUB=true. The
-// list endpoint serves rows straight from pr_hub_pull_request, so seeding them
-// is enough; no GitHub App is involved.
+// Needs the servers started with the deployment flag on: FF_PR_HUB=true.
+// Without it every hub route answers 404 and this spec skips. The list
+// endpoint serves rows straight from pr_hub_pull_request, so seeding them is
+// enough; no GitHub App is involved.
 test("pull requests space: rail badge, views, repo scope, detail pane and insights", async ({ page, context }) => {
   test.setTimeout(120000);
   const api = new TestApiClient();
@@ -13,6 +14,10 @@ test("pull requests space: rail badge, views, repo scope, detail pane and insigh
   const login = await api.login(`pulls-${run}@localhost`, "Pulls test");
   const workspace = await api.ensureWorkspace("Pulls", `pulls-${run}`);
   await api.markUserOnboarded();
+  const probe = await fetch(`${API_BASE}/api/pull-requests`, {
+    headers: { Authorization: `Bearer ${api.getToken()}`, "X-Workspace-ID": workspace.id },
+  });
+  test.skip(probe.status === 404, "The PR hub is off; start the servers with FF_PR_HUB=true.");
   const installationId = Math.floor(Date.now() / 1000) * 1000 + (process.pid % 1000);
   const db = new pg.Client(process.env.DATABASE_URL);
   try {
