@@ -743,6 +743,17 @@ WITH deleted_github_prs AS (
 )
 DELETE FROM vcs_pull_request WHERE vcs_pull_request.workspace_id = $1;
 
+-- name: DeleteWorkspacePRHubRows :exec
+WITH deleted_pr_hub_pull_requests AS (
+    DELETE FROM pr_hub_pull_request
+    WHERE pr_hub_pull_request.workspace_id = $1
+),
+deleted_pr_hub_hidden_repos AS (
+    DELETE FROM pr_hub_hidden_repo
+    WHERE pr_hub_hidden_repo.workspace_id = $1
+)
+DELETE FROM pr_hub_saved_view WHERE pr_hub_saved_view.workspace_id = $1;
+
 -- name: DeleteWorkspaceConnections :exec
 WITH deleted_github_installations AS (
     DELETE FROM github_installation

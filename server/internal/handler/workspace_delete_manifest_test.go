@@ -81,6 +81,10 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"github_pending_check_suite":         workspaceDelete,
 	"github_pending_installation":        workspaceDeleteKeep,
 	"github_pull_request":                workspaceDelete,
+	"pr_hub_hidden_repo":                 workspaceDelete,
+	"pr_hub_pull_request":                workspaceDelete,
+	"pr_hub_saved_view":                  workspaceDelete,
+	"pr_hub_sync_state":                  workspaceDeleteKeep, // Keyed by GitHub installation, not workspace-owned.
 	"github_pull_request_check_run":      workspaceDelete,
 	"github_pull_request_check_suite":    workspaceDelete,
 	"inbox_item":                         workspaceDelete,
