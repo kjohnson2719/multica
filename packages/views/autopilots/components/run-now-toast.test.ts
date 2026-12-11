@@ -37,6 +37,13 @@ describe("runNowBlockedKey", () => {
     expect(runNowBlockedKey("quota_exceeded")).toBe("run_blocked_quota_exceeded");
   });
 
+  it("maps the pool refusals to their own keys", () => {
+    expect(runNowBlockedKey("agent_pool_no_machine")).toBe("run_blocked_agent_pool_no_machine");
+    expect(runNowBlockedKey("agent_pool_no_local_directory_machine")).toBe(
+      "run_blocked_agent_pool_no_local_directory_machine",
+    );
+  });
+
   it("maps runtime_access_denied to its dedicated key (PUCK-89)", () => {
     expect(runNowBlockedKey("runtime_access_denied")).toBe(
       "run_blocked_runtime_access_denied",

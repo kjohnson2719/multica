@@ -76,6 +76,7 @@
     "run_blocked_runtime_offline": "Not triggered — the agent's runtime is offline",
     "run_blocked_agent_runtime_required": "Not triggered — the agent has no runtime; bind one to run it",
     "run_blocked_agent_pool_no_machine": "Not triggered — no machine in the pool can run the agent's CLI",
+    "run_blocked_agent_pool_no_local_directory_machine": "Not triggered — no machine in the pool has this project's local directory",
     "run_blocked_runtime_access_denied": "Not triggered — this agent's private runtime isn't accessible. Make the runtime public, or bind the agent to an accessible runtime.",
     "run_blocked_target_unavailable": "Not triggered — the agent is unavailable",
     "run_blocked_attribution": "Not triggered — no active member is available to run this autopilot.",

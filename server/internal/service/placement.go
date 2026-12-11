@@ -454,6 +454,24 @@ func (s *TaskService) placeRetryTask(ctx context.Context, q *db.Queries, parent 
 	return s.ResolveEnqueueRuntime(ctx, q, agent, scope)
 }
 
+// ReasonAgentPoolNoLocalDirectoryMachine is the readiness reason for a pooled
+// agent whose issue's project directory is on no machine in the pool.
+const ReasonAgentPoolNoLocalDirectoryMachine = dispatch.ReasonAgentPoolNoLocalDirectoryMachine
+
+// PoolPlacementReason maps a pool placement refusal to its dispatch reason
+// code (ErrNoPoolMachine -> agent_pool_no_machine, ErrNoLocalDirectoryMachine
+// -> agent_pool_no_local_directory_machine).
+func PoolPlacementReason(err error) (dispatch.ReasonCode, bool) {
+	switch {
+	case errors.Is(err, ErrNoLocalDirectoryMachine):
+		return ReasonAgentPoolNoLocalDirectoryMachine, true
+	case errors.Is(err, ErrNoPoolMachine):
+		return ReasonAgentPoolNoMachine, true
+	default:
+		return "", false
+	}
+}
+
 // isPlacementErr reports whether err is a pool placement refusal.
 func isPlacementErr(err error) bool {
 	return errors.Is(err, ErrNoPoolMachine) || errors.Is(err, ErrNoLocalDirectoryMachine)

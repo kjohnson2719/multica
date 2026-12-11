@@ -1,11 +1,30 @@
 package handler
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
+
+// Pool placement refusals that reach a comment's response keep their own
+// reason codes and fallback copy instead of reading as internal errors.
+func TestPoolPlacementRefusalReasons(t *testing.T) {
+	cases := map[error]DispatchReasonCode{
+		fmt.Errorf("place task: %w", service.ErrNoPoolMachine):           ReasonAgentPoolNoMachine,
+		fmt.Errorf("place task: %w", service.ErrNoLocalDirectoryMachine): ReasonAgentPoolNoLocalDirectoryMachine,
+	}
+	for err, want := range cases {
+		if got := commentEnqueueFailureReason(err); got != want {
+			t.Errorf("commentEnqueueFailureReason(%v) = %q, want %q", err, got, want)
+		}
+	}
+	if got := dispatchBlockedFallbackMessage(ReasonAgentPoolNoLocalDirectoryMachine); got != "no machine in the pool has this project's local directory" {
+		t.Errorf("fallback = %q", got)
+	}
+}
 
 // TestRunToResponseDoesNotReverseEngineerReasonCode pins Elon must-fix 2: the
 // serializer must NOT derive reason_code from a persisted run's English

@@ -74,6 +74,7 @@
   "failure": {
     "invocation_not_allowed": "你已无权运行该智能体，消息未发送。",
     "agent_runtime_required": "发送消息前，请先为该智能体绑定运行时。",
+    "agent_pool_no_local_directory_machine": "消息未发送：资源池中没有机器拥有该项目的本地目录。",
     "agent_pool_no_machine": "消息未发送：资源池中没有机器能运行该智能体的 CLI。",
     "runtime_access_denied": "消息未发送：{{detail}}",
     "default": "消息无法发送，请重试。",

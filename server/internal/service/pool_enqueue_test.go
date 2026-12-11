@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -455,6 +456,44 @@ func TestPooledReadiness(t *testing.T) {
 	}
 	if !verdict.Ready() {
 		t.Fatalf("verdict = %+v, want ready with one offline team machine", verdict)
+	}
+}
+
+// Assigning a pooled agent in a project whose local directory exists only on
+// machines outside the pool is refused at admission with its own reason, not
+// accepted and then stranded at enqueue.
+func TestPooledReadinessLocalDirectoryOutsidePool(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	p.poolRuntime(t, "pool server", "inpool")
+	outsideDaemon := fmt.Sprintf("outside-%d", p.suffix)
+	p.poolRuntime(t, "machine outside the pool", "outside", testutil.Cols{"pool_role": "none"})
+	agentID := p.pooledAgent(t, "pooled local dir readiness agent")
+	projectID := p.fx.Project(t, "outside dir project")
+	p.fx.Insert(t, "project_resource", testutil.Cols{
+		"project_id":    projectID,
+		"workspace_id":  p.workspaceID,
+		"resource_type": "local_directory",
+		"resource_ref":  testutil.Raw(fmt.Sprintf(`'{"local_path":"/tmp/x","daemon_id":"%s"}'::jsonb`, outsideDaemon)),
+		"position":      0,
+	})
+	issueID := p.fx.Issue(t, "outside dir issue", testutil.Cols{
+		"project_id": projectID, "assignee_type": "agent", "assignee_id": agentID,
+	})
+	lookup := p.svc.runtimeLookup()
+
+	verdict, ok := agentAssigneeVerdict(ctx, lookup, p.issueRow(t, issueID), util.MustParseUUID(p.userID))
+	if ok || verdict.Reason != ReasonAgentPoolNoLocalDirectoryMachine {
+		t.Fatalf("assign admission ok=%v verdict=%+v, want refused with %s", ok, verdict, ReasonAgentPoolNoLocalDirectoryMachine)
+	}
+	// Outside an issue there is no project directory to honour.
+	if v, err := AgentReadiness(ctx, lookup, p.agentRow(t, agentID)); err != nil || !v.Ready() {
+		t.Fatalf("readiness without an issue = %+v, %v; want ready", v, err)
+	}
+	// A pool machine holding the directory makes it admissible.
+	p.fx.Exec(t, `UPDATE agent_runtime SET pool_role = 'team' WHERE daemon_id = $1`, outsideDaemon)
+	if verdict, ok := agentAssigneeVerdict(ctx, lookup, p.issueRow(t, issueID), util.MustParseUUID(p.userID)); !ok {
+		t.Fatalf("with the directory's machine in the pool: verdict %+v, want admitted", verdict)
 	}
 }
 

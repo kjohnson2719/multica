@@ -76,6 +76,7 @@
     "run_blocked_runtime_offline": "Não acionada — o runtime do agente está offline",
     "run_blocked_agent_runtime_required": "Não acionada — o agente não tem runtime; vincule um para executá-lo",
     "run_blocked_agent_pool_no_machine": "Não acionada — nenhuma máquina do pool pode executar a CLI do agente",
+    "run_blocked_agent_pool_no_local_directory_machine": "Não acionada — nenhuma máquina do pool tem o diretório local deste projeto",
     "run_blocked_runtime_access_denied": "Não acionada — o runtime privado deste agente não está acessível. Torne o runtime público ou vincule o agente a um runtime acessível.",
     "run_blocked_target_unavailable": "Não acionada — o agente está indisponível",
     "run_blocked_attribution": "Não acionada — nenhum membro ativo está disponível para executar esta automação.",

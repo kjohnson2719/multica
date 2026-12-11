@@ -138,6 +138,13 @@ func AgentReadiness(ctx context.Context, lookup RuntimeLookup, agent db.Agent) (
 // It matters only for a pooled agent, where the originator's own personal
 // machine counts; with no originator only team servers do.
 func AgentReadinessFor(ctx context.Context, lookup RuntimeLookup, agent db.Agent, originator pgtype.UUID) (AgentVerdict, error) {
+	return AgentReadinessForIssue(ctx, lookup, agent, originator, pgtype.UUID{})
+}
+
+// AgentReadinessForIssue is AgentReadinessFor for a run on issueID (invalid
+// for none). For a pooled agent the issue's project local directory, when it
+// has one, must be on a machine in the pool, as placement requires.
+func AgentReadinessForIssue(ctx context.Context, lookup RuntimeLookup, agent db.Agent, originator, issueID pgtype.UUID) (AgentVerdict, error) {
 	if agent.ArchivedAt.Valid {
 		return AgentVerdict{
 			Availability: AgentBlocked,
@@ -146,7 +153,7 @@ func AgentReadinessFor(ctx context.Context, lookup RuntimeLookup, agent db.Agent
 		}, nil
 	}
 	if agent.PlacementMode == "pooled" {
-		return poolVerdict(ctx, lookup, agent, originator)
+		return poolVerdict(ctx, lookup, agent, originator, issueID)
 	}
 	if !agent.RuntimeID.Valid {
 		return AgentVerdict{
@@ -164,8 +171,11 @@ func AgentReadinessFor(ctx context.Context, lookup RuntimeLookup, agent db.Agent
 
 // poolVerdict is ready when at least one machine in the pool can run the
 // agent's tool for originator. The machine need not be online: like a bound
-// agent's offline runtime, queued work waits for it.
-func poolVerdict(ctx context.Context, lookup RuntimeLookup, agent db.Agent, originator pgtype.UUID) (AgentVerdict, error) {
+// agent's offline runtime, queued work waits for it. For a run on an issue
+// whose project has a local directory, one of those machines must hold it
+// (placement's local-directory restriction), else the run would be refused
+// at enqueue.
+func poolVerdict(ctx context.Context, lookup RuntimeLookup, agent db.Agent, originator, issueID pgtype.UUID) (AgentVerdict, error) {
 	rows, err := lookup.Queries.ListPoolCandidateRuntimes(ctx, db.ListPoolCandidateRuntimesParams{
 		AgentID:          agent.ID,
 		OriginatorUserID: originator,
@@ -179,6 +189,32 @@ func poolVerdict(ctx context.Context, lookup RuntimeLookup, agent db.Agent, orig
 			Reason:       ReasonAgentPoolNoMachine,
 			Detail:       ErrNoPoolMachine.Error(),
 		}, nil
+	}
+	if issueID.Valid {
+		daemonIDs, err := lookup.Queries.ListIssueProjectLocalDirectoryDaemonIDs(ctx, issueID)
+		if err != nil {
+			return AgentVerdict{}, err
+		}
+		if len(daemonIDs) > 0 {
+			hasDir := make(map[string]bool, len(daemonIDs))
+			for _, d := range daemonIDs {
+				hasDir[d] = true
+			}
+			found := false
+			for _, r := range rows {
+				if r.DaemonID.Valid && hasDir[r.DaemonID.String] {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return AgentVerdict{
+					Availability: AgentBlocked,
+					Reason:       ReasonAgentPoolNoLocalDirectoryMachine,
+					Detail:       ErrNoLocalDirectoryMachine.Error(),
+				}, nil
+			}
+		}
 	}
 	return AgentVerdict{Availability: AgentAvailable}, nil
 }

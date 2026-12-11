@@ -53,6 +53,15 @@ describe("blocked trigger copy", () => {
     );
   });
 
+  it("names a pooled agent whose project folder is on no pool machine", () => {
+    expect(blockedReasonLabel("agent_pool_no_local_directory_machine", t)).toBe(
+      en.comment.trigger_blocked_agent_pool_no_local_directory_machine,
+    );
+    expect(blockedShortReasonLabel("agent_pool_no_local_directory_machine", t)).toBe(
+      en.comment.trigger_blocked_short_agent_pool_no_local_directory_machine,
+    );
+  });
+
   // MUL-6164 adds the third member of the family: the machine is reachable and
   // its CLI cannot run there. "Offline" copy would send the user to reconnect
   // something that is already connected.

@@ -229,7 +229,7 @@ func (s *IssueService) WillEnqueueRun(ctx context.Context, in IssueTriggerInput,
 		}
 		// The write's member actor runs the leader as a direct human; with
 		// none, the run has no pool originator (team servers only).
-		verdict, err := AgentReadinessFor(ctx, s.runtimeLookup(s.Queries), leader, issuePoolOriginator(ctx, s.Queries, issue, leader, probe.PoolOriginator))
+		verdict, err := AgentReadinessForIssue(ctx, s.runtimeLookup(s.Queries), leader, issuePoolOriginator(ctx, s.Queries, issue, leader, probe.PoolOriginator), issue.ID)
 		if err != nil {
 			return declineRun(dispatch.ReasonInternalError)
 		}

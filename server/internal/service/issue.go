@@ -1058,7 +1058,7 @@ func agentAssigneeVerdict(ctx context.Context, lookup RuntimeLookup, issue db.Is
 	if err != nil {
 		return AgentVerdict{}, false
 	}
-	verdict, err := AgentReadinessFor(ctx, lookup, agent, issuePoolOriginator(ctx, lookup.Queries, issue, agent, actor))
+	verdict, err := AgentReadinessForIssue(ctx, lookup, agent, issuePoolOriginator(ctx, lookup.Queries, issue, agent, actor), issue.ID)
 	if err != nil {
 		return AgentVerdict{}, false
 	}
@@ -1102,7 +1102,7 @@ func (s *IssueService) isSquadLeaderReady(ctx context.Context, issue db.Issue, a
 	if err != nil {
 		return false
 	}
-	verdict, err := AgentReadinessFor(ctx, s.runtimeLookup(s.Queries), agent, issuePoolOriginator(ctx, s.Queries, issue, agent, actor))
+	verdict, err := AgentReadinessForIssue(ctx, s.runtimeLookup(s.Queries), agent, issuePoolOriginator(ctx, s.Queries, issue, agent, actor), issue.ID)
 	if err != nil {
 		return false
 	}

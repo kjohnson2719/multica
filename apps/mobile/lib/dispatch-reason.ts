@@ -35,6 +35,9 @@ export function sendFailureMessage(
     case "agent_pool_no_machine":
       // A pooled agent has no runtime to bind; no pool machine has its CLI.
       return t("failure.agent_pool_no_machine");
+    case "agent_pool_no_local_directory_machine":
+      // Pooled, but the issue's project directory is on no pool machine.
+      return t("failure.agent_pool_no_local_directory_machine");
     case "runtime_access_denied":
       // The agent's owner cannot execute it on the selected private runtime.
       // Retrying never fixes this — the fix is making that runtime public or

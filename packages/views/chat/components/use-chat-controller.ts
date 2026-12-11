@@ -569,9 +569,11 @@ export function useChatController(opts?: { isActive?: boolean }) {
               ? t(($) => $.input.runtime_required_toast)
               : reason === "agent_pool_no_machine"
                 ? t(($) => $.input.pool_no_machine_toast)
-                : reason === "runtime_access_denied"
-                  ? t(($) => $.input.runtime_access_denied_toast)
-                  : t(($) => $.input.send_failed_toast),
+                : reason === "agent_pool_no_local_directory_machine"
+                  ? t(($) => $.input.pool_no_local_directory_toast)
+                  : reason === "runtime_access_denied"
+                    ? t(($) => $.input.runtime_access_denied_toast)
+                    : t(($) => $.input.send_failed_toast),
         );
         return false;
       }
@@ -605,9 +607,11 @@ export function useChatController(opts?: { isActive?: boolean }) {
               ? t(($) => $.input.runtime_required_toast)
               : reason === "agent_pool_no_machine"
                 ? t(($) => $.input.pool_no_machine_toast)
-                : reason === "runtime_access_denied"
-                  ? t(($) => $.input.runtime_access_denied_toast)
-                  : t(($) => $.input.send_failed_toast),
+                : reason === "agent_pool_no_local_directory_machine"
+                  ? t(($) => $.input.pool_no_local_directory_toast)
+                  : reason === "runtime_access_denied"
+                    ? t(($) => $.input.runtime_access_denied_toast)
+                    : t(($) => $.input.send_failed_toast),
         );
         return false;
       }
