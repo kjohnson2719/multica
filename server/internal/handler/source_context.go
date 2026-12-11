@@ -819,6 +819,7 @@ func (h *Handler) createManualCommentSubIssue(w http.ResponseWriter, r *http.Req
 
 type preparedAgentCommentSubIssue struct {
 	agentID, squadID, runtimeID pgtype.UUID
+	pooled                      bool
 	prompt, priority, dueDate   string
 	projectID                   pgtype.UUID
 	attachmentIDs               []pgtype.UUID
@@ -865,7 +866,8 @@ func (h *Handler) prepareAgentCommentSubIssue(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		return nil, sourceContextBadRequest("agent not found")
 	}
-	verdict, err := service.AgentReadiness(r.Context(), h.runtimeLookup(obsmetrics.RuntimeLookupSourceSourceContext), agent)
+	requester, _ := util.ParseUUID(requestUserID(r))
+	verdict, err := service.AgentReadinessFor(r.Context(), h.runtimeLookup(obsmetrics.RuntimeLookupSourceSourceContext), agent, requester)
 	if err != nil {
 		return nil, err
 	}
@@ -873,14 +875,19 @@ func (h *Handler) prepareAgentCommentSubIssue(w http.ResponseWriter, r *http.Req
 		writeAgentUnavailable(w, verdict.Detail, verdict.Reason)
 		return nil, errSourceContextResponseWritten
 	}
-	if status, payload := h.checkQuickCreateDaemonVersion(r.Context(), obsmetrics.RuntimeLookupSourceSourceContext, agent.RuntimeID); status != 0 {
-		writeJSON(w, status, payload)
-		return nil, errSourceContextResponseWritten
-	}
-	runtime, err := h.getAgentRuntime(r.Context(), obsmetrics.RuntimeLookupSourceSourceContext, agent.RuntimeID)
-	if err != nil || !runtimeHasCapability(runtime.Metadata, protocol.DaemonCapabilitySourceContextQuickCreateV1) {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"code": "source_context_quick_create_unsupported", "error": "selected agent runtime must be updated before using captured context"})
-		return nil, errSourceContextResponseWritten
+	// A pooled agent's runtime is chosen at enqueue; createAgentCommentSubIssue
+	// runs these gates against the placed runtime instead.
+	pooled := agent.PlacementMode == "pooled"
+	if !pooled {
+		if status, payload := h.checkQuickCreateDaemonVersion(r.Context(), obsmetrics.RuntimeLookupSourceSourceContext, agent.RuntimeID); status != 0 {
+			writeJSON(w, status, payload)
+			return nil, errSourceContextResponseWritten
+		}
+		runtime, err := h.getAgentRuntime(r.Context(), obsmetrics.RuntimeLookupSourceSourceContext, agent.RuntimeID)
+		if err != nil || !runtimeHasCapability(runtime.Metadata, protocol.DaemonCapabilitySourceContextQuickCreateV1) {
+			writeJSON(w, http.StatusUnprocessableEntity, sourceContextUnsupportedPayload())
+			return nil, errSourceContextResponseWritten
+		}
 	}
 	dueDate := strings.TrimSpace(input.DueDate)
 	if dueDate != "" {
@@ -890,7 +897,7 @@ func (h *Handler) prepareAgentCommentSubIssue(w http.ResponseWriter, r *http.Req
 		}
 		dueDate = parsed.Time.Format("2006-01-02")
 	}
-	if priority != "" || dueDate != "" {
+	if !pooled && (priority != "" || dueDate != "") {
 		if status, payload := h.checkQuickCreateDaemonVersionAtLeast(r.Context(), obsmetrics.RuntimeLookupSourceSourceContext, agent.RuntimeID, agentpkg.MinQuickCreateFieldsCLIVersion); status != 0 {
 			writeJSON(w, status, payload)
 			return nil, errSourceContextResponseWritten
@@ -919,7 +926,7 @@ func (h *Handler) prepareAgentCommentSubIssue(w http.ResponseWriter, r *http.Req
 		projectID = parsed
 	}
 	return &preparedAgentCommentSubIssue{
-		agentID: agentID, squadID: squadID, runtimeID: agent.RuntimeID,
+		agentID: agentID, squadID: squadID, runtimeID: agent.RuntimeID, pooled: pooled,
 		prompt: prompt, priority: priority, dueDate: dueDate,
 		projectID: projectID, attachmentIDs: attachmentIDs,
 	}, nil
@@ -928,13 +935,33 @@ func (h *Handler) prepareAgentCommentSubIssue(w http.ResponseWriter, r *http.Req
 func (h *Handler) createAgentCommentSubIssue(w http.ResponseWriter, r *http.Request, workspaceID, userID pgtype.UUID, prepared preparedAgentCommentSubIssue, capture service.SourceContextCapture, limits service.SourceContextLimitUsage) error {
 	// Recheck the capability after potentially long streaming copies. A runtime
 	// can re-register during the copy; the final enqueue must still fail closed.
-	runtime, err := h.getAgentRuntime(r.Context(), obsmetrics.RuntimeLookupSourceSourceContext, prepared.runtimeID)
-	if err != nil || !runtimeHasCapability(runtime.Metadata, protocol.DaemonCapabilitySourceContextQuickCreateV1) {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"code": "source_context_quick_create_unsupported", "error": "selected agent runtime must be updated before using captured context"})
-		return errSourceContextResponseWritten
+	if !prepared.pooled {
+		runtime, err := h.getAgentRuntime(r.Context(), obsmetrics.RuntimeLookupSourceSourceContext, prepared.runtimeID)
+		if err != nil || !runtimeHasCapability(runtime.Metadata, protocol.DaemonCapabilitySourceContextQuickCreateV1) {
+			writeJSON(w, http.StatusUnprocessableEntity, sourceContextUnsupportedPayload())
+			return errSourceContextResponseWritten
+		}
 	}
-	task, err := h.TaskService.EnqueueQuickCreateTaskWithSourceContext(r.Context(), workspaceID, userID, prepared.agentID, prepared.squadID, prepared.prompt, prepared.priority, prepared.dueDate, prepared.projectID, capture.SourceIssueID, prepared.attachmentIDs, capture)
+	// A pooled agent's placed runtime gets every gate a bound runtime got in
+	// prepareAgentCommentSubIssue and above, before its task is written.
+	placedGate := func(ctx context.Context, runtimeID pgtype.UUID) (int, map[string]any) {
+		if status, payload := h.checkQuickCreateDaemonVersion(ctx, obsmetrics.RuntimeLookupSourceSourceContext, runtimeID); status != 0 {
+			return status, payload
+		}
+		runtime, err := h.getAgentRuntime(ctx, obsmetrics.RuntimeLookupSourceSourceContext, runtimeID)
+		if err != nil || !runtimeHasCapability(runtime.Metadata, protocol.DaemonCapabilitySourceContextQuickCreateV1) {
+			return http.StatusUnprocessableEntity, sourceContextUnsupportedPayload()
+		}
+		if prepared.priority != "" || prepared.dueDate != "" {
+			return h.checkQuickCreateDaemonVersionAtLeast(ctx, obsmetrics.RuntimeLookupSourceSourceContext, runtimeID, agentpkg.MinQuickCreateFieldsCLIVersion)
+		}
+		return 0, nil
+	}
+	task, err := h.TaskService.EnqueueQuickCreateTaskWithSourceContext(r.Context(), workspaceID, userID, prepared.agentID, prepared.squadID, prepared.prompt, prepared.priority, prepared.dueDate, prepared.projectID, capture.SourceIssueID, prepared.attachmentIDs, capture, quickCreateRuntimeCheck(placedGate))
 	if err != nil {
+		if writeQuickCreateRuntimeRejection(w, err) {
+			return errSourceContextResponseWritten
+		}
 		return err
 	}
 	slog.Info("sub-issue quick-create enqueued from captured comment", append(sourceContextAuditAttrs(r, capture.ID, capture.Snapshot.SourceIssue.ID, capture.Snapshot.AnchorCommentID, userID, "agent", limits, "success"), "task_id", uuidToString(task.ID))...)
@@ -1002,4 +1029,10 @@ func (h *Handler) writeSourceContextError(w http.ResponseWriter, err error, limi
 		payload["limits"] = limits
 	}
 	writeJSON(w, status, payload)
+}
+
+// sourceContextUnsupportedPayload is the refusal for a runtime whose daemon
+// cannot run a captured-context quick-create.
+func sourceContextUnsupportedPayload() map[string]any {
+	return map[string]any{"code": "source_context_quick_create_unsupported", "error": "selected agent runtime must be updated before using captured context"}
 }

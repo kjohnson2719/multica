@@ -21,6 +21,20 @@ type RuntimeSkillRefForEnv struct {
 	Plugin string
 }
 
+// runtimeSkillDenylist is the set of runtime-local skills hidden from the
+// task's provider process: the agent's per-skill denylist, plus, for a task
+// that ignores runtime-local skills, every skill the machine has for this
+// provider. Both go through the same provider policy (Claude skillOverrides
+// and permission denies, Codex skills.config entries).
+func runtimeSkillDenylist(task TaskContextForEnv) []RuntimeSkillRefForEnv {
+	if !task.IgnoreRuntimeLocalSkills || len(task.RuntimeLocalSkills) == 0 {
+		return task.DisabledRuntimeSkills
+	}
+	out := make([]RuntimeSkillRefForEnv, 0, len(task.DisabledRuntimeSkills)+len(task.RuntimeLocalSkills))
+	out = append(out, task.DisabledRuntimeSkills...)
+	return append(out, task.RuntimeLocalSkills...)
+}
+
 func cleanRuntimeSkillKey(key string) (string, bool) {
 	cleaned := filepath.Clean(filepath.FromSlash(strings.TrimSpace(key)))
 	if cleaned == "." || filepath.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {

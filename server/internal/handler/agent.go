@@ -72,8 +72,19 @@ type AgentResponse struct {
 	// timestamp, device, owner, configuration, or credential fields; clients
 	// use it only when the full runtime row is unavailable.
 	RuntimeAvailability string `json:"runtime_availability,omitempty"`
-	Name                string `json:"name"`
-	Description         string `json:"description"`
+	// PlacementMode is "bound" (runs on RuntimeID) or "pooled" (no runtime of
+	// its own; each run is placed on an eligible pool machine at enqueue).
+	PlacementMode string `json:"placement_mode"`
+	// PoolProvider / PoolRuntimeProfileID are a pooled agent's tool: exactly
+	// one is set for a pooled agent, both are null for a bound agent.
+	PoolProvider         *string `json:"pool_provider"`
+	PoolRuntimeProfileID *string `json:"pool_runtime_profile_id"`
+	// PoolMachinesOnline counts the distinct machines with an online runtime
+	// that may run this pooled agent for the viewing user (team machines and
+	// the viewer's own personal machines). Always 0 for bound agents.
+	PoolMachinesOnline int    `json:"pool_machines_online"`
+	Name               string `json:"name"`
+	Description        string `json:"description"`
 	// Instructions is what this agent's owner wrote. For a system agent it
 	// holds only the workspace's own notes — the product half lives in
 	// SystemInstructions and is never stored on the row.
@@ -207,10 +218,15 @@ func (h *Handler) agentToResponse(a db.Agent) AgentResponse {
 	composioAllowlist := a.ComposioToolkitAllowlist
 
 	return AgentResponse{
-		ID:                       uuidToString(a.ID),
-		WorkspaceID:              uuidToString(a.WorkspaceID),
-		RuntimeID:                uuidToString(a.RuntimeID),
-		RuntimeBound:             a.RuntimeID.Valid,
+		ID:          uuidToString(a.ID),
+		WorkspaceID: uuidToString(a.WorkspaceID),
+		RuntimeID:   uuidToString(a.RuntimeID),
+		// A pooled agent has no runtime of its own but can run, so it is not
+		// "unbound" in the MUL-5559 sense.
+		RuntimeBound:             a.RuntimeID.Valid || a.PlacementMode == agentPlacementPooled,
+		PlacementMode:            agentPlacementModeOrBound(a.PlacementMode),
+		PoolProvider:             textToPtr(a.PoolProvider),
+		PoolRuntimeProfileID:     uuidToPtr(a.PoolRuntimeProfileID),
 		Name:                     a.Name,
 		Description:              a.Description,
 		Instructions:             a.Instructions,
@@ -411,9 +427,12 @@ type AgentTaskResponse struct {
 	ReassignedToAgentID      string                 `json:"reassigned_to_agent_id,omitempty"`
 	CancelledBy              *TaskCancellationActor `json:"cancelled_by,omitempty"`
 
-	ID                   string                 `json:"id"`
-	AgentID              string                 `json:"agent_id"`
-	RuntimeID            string                 `json:"runtime_id"`
+	ID        string `json:"id"`
+	AgentID   string `json:"agent_id"`
+	RuntimeID string `json:"runtime_id"`
+	// Placement is how a pooled agent's run chose RuntimeID (and whether it
+	// was moved since); null for bound agents' runs.
+	Placement            *TaskPlacementResponse `json:"placement"`
 	IssueID              string                 `json:"issue_id"`
 	WorkspaceID          string                 `json:"workspace_id"`
 	WorkspaceSlug        string                 `json:"workspace_slug,omitempty"`
@@ -896,6 +915,10 @@ type TaskAgentData struct {
 	ThinkingLevel         string                      `json:"thinking_level,omitempty"`
 	ServiceTier           string                      `json:"service_tier,omitempty"`
 	DisabledRuntimeSkills []DisabledRuntimeSkill      `json:"disabled_runtime_skills,omitempty"`
+	// IgnoreRuntimeLocalSkills tells the daemon to hide every skill installed
+	// locally on the machine, so a pooled agent behaves the same wherever it
+	// lands. Mirror field: internal/daemon/types.go, same JSON name.
+	IgnoreRuntimeLocalSkills bool `json:"ignore_runtime_local_skills,omitempty"`
 	// RuntimeConfig is the agent's saved runtime_config JSON as-is. The
 	// daemon decodes it per-provider — e.g. the openclaw backend reads
 	// `mode` + `gateway.*` to choose between embedded and gateway routing
@@ -991,6 +1014,7 @@ func taskToResponse(t db.AgentTaskQueue, workspaceID string) AgentTaskResponse {
 		ID:                     uuidToString(t.ID),
 		AgentID:                uuidToString(t.AgentID),
 		RuntimeID:              uuidToString(t.RuntimeID),
+		Placement:              taskPlacementToResponse(t.Placement),
 		IssueID:                uuidToString(t.IssueID),
 		WorkspaceID:            workspaceID,
 		Status:                 t.Status,
@@ -1315,6 +1339,11 @@ func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load agent runtime availability")
 		return
 	}
+	poolMachinesByAgent, err := h.loadPoolMachinesOnline(r.Context(), agents, userID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load agent runtime availability")
+		return
+	}
 
 	// Batch-load skills for all agents to avoid N+1.
 	skillRows, err := h.Queries.ListAgentSkillsByWorkspace(r.Context(), parseUUID(workspaceID))
@@ -1372,6 +1401,9 @@ func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
 		if availability, ok := runtimeAvailabilityByID[resp.RuntimeID]; ok && !a.ArchivedAt.Valid {
 			resp.RuntimeAvailability = availability
 		}
+		// A pooled agent has no runtime row in the client's list to derive
+		// liveness from, so every viewer gets the pool projection.
+		applyPoolPresence(&resp, a, poolMachinesByAgent)
 		applyInvocationTargetsToResponse(&resp, targets)
 		if skills, ok := skillMap[resp.ID]; ok {
 			resp.Skills = skills
@@ -1433,6 +1465,10 @@ func (h *Handler) GetAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if availability, ok := runtimeAvailability[resp.RuntimeID]; ok {
 		resp.RuntimeAvailability = availability
+	}
+	if err := h.attachPoolPresence(r.Context(), &resp, agent, requestUserID(r)); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load agent runtime availability")
+		return
 	}
 	if !h.enrichAgentResponseWithTargetsHTTP(w, r, &resp, agent.ID) {
 		return
@@ -1535,6 +1571,11 @@ type CreateAgentRequest struct {
 	// SkillIDs are attached inside the same transaction as the agent row so a
 	// create never becomes visible in a partially configured state.
 	SkillIDs []string `json:"skill_ids"`
+	// PlacementMode is "bound" (default; runtime_id required) or "pooled"
+	// (no runtime_id; exactly one of PoolProvider / PoolRuntimeProfileID).
+	PlacementMode        string  `json:"placement_mode"`
+	PoolProvider         *string `json:"pool_provider"`
+	PoolRuntimeProfileID *string `json:"pool_runtime_profile_id"`
 }
 
 func decodeJSONBodyWithRawFields(body io.Reader, dst any) (map[string]json.RawMessage, error) {
@@ -1607,9 +1648,34 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("description must be %d characters or fewer", maxAgentDescriptionLength))
 		return
 	}
-	if req.RuntimeID == "" {
-		writeError(w, http.StatusBadRequest, "runtime_id is required")
-		return
+	placementMode := agentPlacementBound
+	if req.PlacementMode != "" {
+		mode, ok := parseAgentPlacementMode(req.PlacementMode)
+		if !ok {
+			writeError(w, http.StatusBadRequest, `placement_mode must be "bound" or "pooled"`)
+			return
+		}
+		placementMode = mode
+	}
+	pooled := placementMode == agentPlacementPooled
+	if pooled {
+		if !h.agentPoolsEnabled(r.Context()) {
+			writeError(w, http.StatusBadRequest, agentPoolsDisabledError)
+			return
+		}
+		if req.RuntimeID != "" {
+			writeError(w, http.StatusBadRequest, "a pooled agent has no runtime_id")
+			return
+		}
+	} else {
+		if req.RuntimeID == "" {
+			writeError(w, http.StatusBadRequest, "runtime_id is required")
+			return
+		}
+		if (req.PoolProvider != nil && *req.PoolProvider != "") || (req.PoolRuntimeProfileID != nil && *req.PoolRuntimeProfileID != "") {
+			writeError(w, http.StatusBadRequest, `pool_provider and pool_runtime_profile_id require placement_mode "pooled"`)
+			return
+		}
 	}
 	conversationStarters, err := normaliseAgentConversationStarters(req.ConversationStarters)
 	if err != nil {
@@ -1624,9 +1690,12 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	runtimeUUID, ok := parseUUIDOrBadRequest(w, req.RuntimeID, "runtime_id")
-	if !ok {
-		return
+	var runtimeUUID pgtype.UUID
+	if !pooled {
+		var ok bool
+		if runtimeUUID, ok = parseUUIDOrBadRequest(w, req.RuntimeID, "runtime_id"); !ok {
+			return
+		}
 	}
 	wsUUID, ok := parseUUIDOrBadRequest(w, workspaceID, "workspace id")
 	if !ok {
@@ -1644,25 +1713,39 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, permErr.Error())
 		return
 	}
-	runtime, err := h.Queries.GetAgentRuntimeForWorkspace(r.Context(), db.GetAgentRuntimeForWorkspaceParams{
-		ID:          runtimeUUID,
-		WorkspaceID: wsUUID,
-	})
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid runtime_id")
-		return
+	// provider / runtimeMode are what the agent will run: its runtime's for a
+	// bound agent, its pool tool's for a pooled one (pool machines are local).
+	var runtime db.AgentRuntime
+	var tool poolTool
+	var member db.Member
+	provider, runtimeMode := "", "local"
+	if pooled {
+		if tool, ok = h.resolvePoolTool(r.Context(), w, wsUUID, req.PoolProvider, req.PoolRuntimeProfileID); !ok {
+			return
+		}
+		provider = tool.ProviderName
+	} else {
+		runtime, err = h.Queries.GetAgentRuntimeForWorkspace(r.Context(), db.GetAgentRuntimeForWorkspaceParams{
+			ID:          runtimeUUID,
+			WorkspaceID: wsUUID,
+		})
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid runtime_id")
+			return
+		}
+
+		member, ok = h.workspaceMember(w, r, workspaceID)
+		if !ok {
+			return
+		}
+		if !h.canUseRuntimeForAgent(r, member, runtime) {
+			writeError(w, http.StatusForbidden, "this runtime is private; ask its owner to grant you access before creating agents")
+			return
+		}
+		provider, runtimeMode = runtime.Provider, runtime.RuntimeMode
 	}
 
-	member, ok := h.workspaceMember(w, r, workspaceID)
-	if !ok {
-		return
-	}
-	if !h.canUseRuntimeForAgent(r, member, runtime) {
-		writeError(w, http.StatusForbidden, "this runtime is private; ask its owner to grant you access before creating agents")
-		return
-	}
-
-	if err := agent.ValidateCustomArgs(runtime.Provider, req.CustomArgs); err != nil {
+	if err := agent.ValidateCustomArgs(provider, req.CustomArgs); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1670,7 +1753,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, maskedCustomArgsError)
 		return
 	}
-	if runtime.Provider == "qoder_cloud" {
+	if provider == "qoder_cloud" {
 		raw, _ := json.Marshal(req.RuntimeConfig)
 		if err := validateQoderAgentConfig(raw); err != nil {
 			writeError(w, 400, err.Error())
@@ -1687,20 +1770,20 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	// Pi has a fixed token universe and a daemon-discovered per-model subset.
 	// Per-model gaps are enforced by the daemon at execution time (MUL-2339):
 	// combination-invalid values are logged and omitted from the invocation.
-	if !agent.IsKnownThinkingValue(runtime.Provider, req.ThinkingLevel) {
-		writeError(w, http.StatusBadRequest, thinkingLevelRejection(runtime.Provider, req.ThinkingLevel))
+	if !agent.IsKnownThinkingValue(provider, req.ThinkingLevel) {
+		writeError(w, http.StatusBadRequest, thinkingLevelRejection(provider, req.ThinkingLevel))
 		return
 	}
 	// For ACP-catalog providers the provider name is not the capability answer
 	// — this runtime's own discovered catalog is. Keeps a Hermes Agent user's
 	// clear 400 instead of accepting a level the daemon would later drop.
 	if req.ThinkingLevel != "" {
-		switch h.acpThinkingDecision(r.Context(), runtime.Provider, runtime.ID, req.Model, req.ThinkingLevel) {
+		switch h.acpThinkingDecision(r.Context(), provider, runtime.ID, req.Model, req.ThinkingLevel) {
 		case acpEffortAbsent:
-			writeError(w, http.StatusBadRequest, thinkingCapabilityRejection(runtime.Provider))
+			writeError(w, http.StatusBadRequest, thinkingCapabilityRejection(provider))
 			return
 		case acpEffortUnknown:
-			writeError(w, http.StatusBadRequest, thinkingCapabilityUnknownRejection(runtime.Provider))
+			writeError(w, http.StatusBadRequest, thinkingCapabilityUnknownRejection(provider))
 			return
 		}
 	}
@@ -1708,13 +1791,13 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	// their own default model out of sight — it would save cleanly, show as set,
 	// and then run at a different level. Reject it here instead of letting the
 	// daemon drop it silently at launch (MUL-7412).
-	if agent.ThinkingLevelRejectedWithoutModel(runtime.Provider) &&
+	if agent.ThinkingLevelRejectedWithoutModel(provider) &&
 		req.ThinkingLevel != "" && strings.TrimSpace(req.Model) == "" {
-		writeError(w, http.StatusBadRequest, thinkingNeedsExplicitModelRejection(runtime.Provider))
+		writeError(w, http.StatusBadRequest, thinkingNeedsExplicitModelRejection(provider))
 		return
 	}
-	if !agent.IsKnownServiceTier(runtime.Provider, req.ServiceTier) {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("service_tier %q is not a recognised value for runtime %q", req.ServiceTier, runtime.Provider))
+	if !agent.IsKnownServiceTier(provider, req.ServiceTier) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("service_tier %q is not a recognised value for runtime %q", req.ServiceTier, provider))
 		return
 	}
 
@@ -1827,25 +1910,31 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	runtime, err = qtx.LockAgentRuntimeForAccessChange(r.Context(), runtimeUUID)
-	if err != nil || runtime.WorkspaceID != wsUUID {
-		writeError(w, http.StatusBadRequest, "invalid runtime_id")
-		return
-	}
-	if !h.canUseRuntimeForAgent(r, member, runtime) {
-		writeError(w, http.StatusForbidden, "this runtime is private; ask its owner to grant you access before creating agents")
-		return
+	if !pooled {
+		runtime, err = qtx.LockAgentRuntimeForAccessChange(r.Context(), runtimeUUID)
+		if err != nil || runtime.WorkspaceID != wsUUID {
+			writeError(w, http.StatusBadRequest, "invalid runtime_id")
+			return
+		}
+		if !h.canUseRuntimeForAgent(r, member, runtime) {
+			writeError(w, http.StatusForbidden, "this runtime is private; ask its owner to grant you access before creating agents")
+			return
+		}
 	}
 
 	created, err := qtx.CreateAgent(r.Context(), db.CreateAgentParams{
-		WorkspaceID:              wsUUID,
-		Name:                     req.Name,
-		Description:              req.Description,
-		Instructions:             req.Instructions,
-		AvatarUrl:                avatarURL,
-		RuntimeMode:              runtime.RuntimeMode,
-		RuntimeConfig:            rc,
+		WorkspaceID:   wsUUID,
+		Name:          req.Name,
+		Description:   req.Description,
+		Instructions:  req.Instructions,
+		AvatarUrl:     avatarURL,
+		RuntimeMode:   runtimeMode,
+		RuntimeConfig: rc,
+		// Invalid (NULL) for a pooled agent: runs are placed per task.
 		RuntimeID:                runtime.ID,
+		PlacementMode:            pgtype.Text{String: placementMode, Valid: true},
+		PoolProvider:             tool.Provider,
+		PoolRuntimeProfileID:     tool.ProfileID,
 		Visibility:               perm.legacyVisibility(),
 		PermissionMode:           perm.mode,
 		MaxConcurrentTasks:       req.MaxConcurrentTasks,
@@ -1900,12 +1989,13 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	invocationAdmission.admitted(r.Context())
 	slog.Info("agent created", append(logger.RequestAttrs(r), "agent_id", uuidToString(created.ID), "name", created.Name, "workspace_id", workspaceID)...)
 
-	if runtime.Status == "online" {
+	if !pooled && runtime.Status == "online" {
 		h.TaskService.ReconcileAgentStatus(r.Context(), created.ID)
 		created, _ = h.Queries.GetAgent(r.Context(), created.ID)
 	}
 
 	resp := h.agentToResponse(created)
+	h.attachPoolPresenceLogged(r, &resp, created)
 	if err := h.attachAgentSkills(r.Context(), &resp, created.ID); err != nil {
 		slog.Warn("create agent: load skills for response failed", append(logger.RequestAttrs(r), "error", err, "agent_id", uuidToString(created.ID))...)
 	}
@@ -1919,8 +2009,8 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		ownerID,
 		workspaceID,
 		uuidToString(created.ID),
-		runtime.Provider,
-		runtime.RuntimeMode,
+		provider,
+		runtimeMode,
 		req.Template,
 		isFirstAgent,
 	))
@@ -1988,6 +2078,13 @@ type UpdateAgentRequest struct {
 	// change it: it decides who reads the agent's tool calls, so neither the
 	// agent itself nor any other machine credential gets to widen that.
 	ToolDetailsVisibility *string `json:"tool_details_visibility"`
+	// PlacementMode switches between "bound" and "pooled". Switching to pooled
+	// needs the agent_pools_v1 flag and exactly one pool tool; switching to
+	// bound needs runtime_id. PoolProvider / PoolRuntimeProfileID change a
+	// pooled agent's tool (one non-empty value replaces the other).
+	PlacementMode        *string `json:"placement_mode"`
+	PoolProvider         *string `json:"pool_provider"`
+	PoolRuntimeProfileID *string `json:"pool_runtime_profile_id"`
 }
 
 // workspaceAlwaysRedactSecrets reports whether the workspace has opted
@@ -2053,6 +2150,13 @@ func broadcastAgentResponse(resp AgentResponse) AgentResponse {
 	// db.Agent in a new handler) cannot silently leak the token to every
 	// WebSocket subscriber on the workspace, agent processes included.
 	maskGatewayToken(out.RuntimeConfig)
+	// A pooled agent's machine count and availability are per viewer (they
+	// include the viewer's own personal machines), so subscribers never get
+	// the actor's values: only list/get responses are authoritative for them.
+	if out.PlacementMode == agentPlacementPooled {
+		out.PoolMachinesOnline = 0
+		out.RuntimeAvailability = ""
+	}
 	return out
 }
 
@@ -2305,12 +2409,93 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Placement (agent pools). targetPooled is the mode after this update;
+	// placementWrite means SetAgentPlacement runs in the locked binding block;
+	// poolToolChanged means an already-pooled agent got a new tool, so its
+	// queued runs on machines that lack it are relocated after commit.
+	existingPooled := existing.PlacementMode == agentPlacementPooled
+	targetPooled := existingPooled
+	if req.PlacementMode != nil {
+		mode, ok := parseAgentPlacementMode(*req.PlacementMode)
+		if !ok {
+			writeError(w, http.StatusBadRequest, `placement_mode must be "bound" or "pooled"`)
+			return
+		}
+		targetPooled = mode == agentPlacementPooled
+	}
+	poolToolSent := (req.PoolProvider != nil && *req.PoolProvider != "") ||
+		(req.PoolRuntimeProfileID != nil && *req.PoolRuntimeProfileID != "")
+	var targetTool poolTool
+	placementWrite, poolToolChanged := false, false
+	switch {
+	case targetPooled:
+		if req.RuntimeID != nil && *req.RuntimeID != "" {
+			writeError(w, http.StatusBadRequest, "a pooled agent has no runtime_id")
+			return
+		}
+		// An echoed empty runtime_id is not a rebind.
+		req.RuntimeID = nil
+		if !existingPooled {
+			// The flag gates only switching to pooled: agents already pooled
+			// stay editable when it is off, so rollback never strands them.
+			if !h.agentPoolsEnabled(r.Context()) {
+				writeError(w, http.StatusBadRequest, agentPoolsDisabledError)
+				return
+			}
+			if targetTool, ok = h.resolvePoolTool(r.Context(), w, existing.WorkspaceID, req.PoolProvider, req.PoolRuntimeProfileID); !ok {
+				return
+			}
+			placementWrite = true
+		} else if poolToolSent {
+			if targetTool, ok = h.resolvePoolTool(r.Context(), w, existing.WorkspaceID, req.PoolProvider, req.PoolRuntimeProfileID); !ok {
+				return
+			}
+			if targetTool.Provider != existing.PoolProvider || targetTool.ProfileID != existing.PoolRuntimeProfileID {
+				placementWrite, poolToolChanged = true, true
+			}
+		} else {
+			var err error
+			if targetTool, err = h.storedPoolTool(r.Context(), existing); err != nil {
+				// Only provider-specific validation needs it; those paths
+				// report the unresolved tool themselves.
+				slog.Warn("update agent: resolve pool tool failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
+			}
+		}
+	case existingPooled:
+		if req.RuntimeID == nil || *req.RuntimeID == "" {
+			writeError(w, http.StatusBadRequest, "switching a pooled agent to bound requires runtime_id")
+			return
+		}
+		if poolToolSent {
+			writeError(w, http.StatusBadRequest, `pool_provider and pool_runtime_profile_id require placement_mode "pooled"`)
+			return
+		}
+		placementWrite = true
+	default:
+		if poolToolSent {
+			writeError(w, http.StatusBadRequest, `pool_provider and pool_runtime_profile_id require placement_mode "pooled"`)
+			return
+		}
+	}
+	if targetPooled && !existingPooled {
+		params.RuntimeMode = pgtype.Text{String: "local", Valid: true}
+	}
+	// toolChange: the provider the agent runs changes (a rebind or a placement
+	// change), so provider-specific settings are revalidated below.
+	toolChange := req.RuntimeID != nil || placementWrite
+
 	// Resolve the runtime that will be in force after this update so the
 	// thinking_level validation hits the right provider enum. When the
 	// request doesn't move the agent, we still need to load the *current*
 	// runtime to validate a thinking_level change. Resolve once and reuse.
 	targetRuntimeID := existing.RuntimeID
 	targetProvider := ""
+	if targetPooled {
+		// A pooled agent has no runtime (and so no model catalog of its own);
+		// its tool's provider decides.
+		targetRuntimeID = pgtype.UUID{}
+		targetProvider = targetTool.ProviderName
+	}
 	if req.RuntimeID != nil {
 		runtimeUUID, ok := parseUUIDOrBadRequest(w, *req.RuntimeID, "runtime_id")
 		if !ok {
@@ -2350,7 +2535,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	// Validate the settings the agent will have after this update, not only the
 	// fields in the request: a Qoder agent must never be left with settings the
 	// bridge refuses at run time.
-	runtimeChange := req.RuntimeConfig != nil || req.RuntimeID != nil
+	runtimeChange := req.RuntimeConfig != nil || toolChange
 	if runtimeChange || req.CustomArgs != nil || req.McpConfig != nil || req.Model != nil || req.ThinkingLevel != nil || req.ServiceTier != nil {
 		provider := targetProvider
 		if provider == "" {
@@ -2361,7 +2546,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if req.CustomArgs != nil || req.RuntimeID != nil {
+		if req.CustomArgs != nil || toolChange {
 			var customArgs []string
 			if req.CustomArgs != nil {
 				customArgs = *req.CustomArgs
@@ -2394,7 +2579,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError, "failed to read agent settings")
 				return
 			}
-			if req.RuntimeID != nil {
+			if toolChange {
 				skills, err := h.Queries.ListAgentSkills(r.Context(), existing.ID)
 				if err != nil {
 					writeError(w, http.StatusInternalServerError, "failed to load agent skills")
@@ -2494,7 +2679,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Model != nil {
 		params.Model = pgtype.Text{String: *req.Model, Valid: true}
-	} else if req.RuntimeID != nil && existing.Model.Valid && agent.ModelKnownIncompatibleWithProvider(targetProvider, existing.Model.String) {
+	} else if toolChange && existing.Model.Valid && agent.ModelKnownIncompatibleWithProvider(targetProvider, existing.Model.String) {
 		// Model is runtime-native. When moving an agent across known provider
 		// families and the caller did not choose a replacement model, clear the
 		// old value so the new runtime falls back to its own default instead of
@@ -2544,7 +2729,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			}
 			params.ThinkingLevel = pgtype.Text{String: value, Valid: true}
 		}
-	} else if req.RuntimeID != nil && existing.ThinkingLevel.Valid && existing.ThinkingLevel.String != "" {
+	} else if toolChange && existing.ThinkingLevel.Valid && existing.ThinkingLevel.String != "" {
 		// Runtime is changing but the caller didn't touch thinking_level.
 		// If the existing value is not in the new provider's enum at all,
 		// preserving it would smuggle a literal-invalid token to the daemon.
@@ -2618,7 +2803,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			}
 			params.ServiceTier = pgtype.Text{String: value, Valid: true}
 		}
-	} else if req.RuntimeID != nil && existing.ServiceTier.Valid && existing.ServiceTier.String != "" {
+	} else if toolChange && existing.ServiceTier.Valid && existing.ServiceTier.String != "" {
 		provider := targetProvider
 		if provider == "" {
 			var ok bool
@@ -2690,10 +2875,12 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	// Set when queued/deferred rows were re-stamped, so the new runtime's daemon
 	// is woken after commit instead of waiting out its empty-claim cache.
 	var pendingMovedTo pgtype.UUID
-	if req.RuntimeID != nil {
-		member, ok := h.workspaceMember(w, r, uuidToString(existing.WorkspaceID))
-		if !ok {
-			return
+	if req.RuntimeID != nil || placementWrite {
+		var member db.Member
+		if req.RuntimeID != nil {
+			if member, ok = h.workspaceMember(w, r, uuidToString(existing.WorkspaceID)); !ok {
+				return
+			}
 		}
 		bindingTx, err = h.TxStarter.Begin(r.Context())
 		if err != nil {
@@ -2710,20 +2897,23 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		runtime, err := updateQueries.LockAgentRuntimeForAccessChange(r.Context(), params.RuntimeID)
-		if err != nil || runtime.WorkspaceID != existing.WorkspaceID {
-			writeError(w, http.StatusBadRequest, "invalid runtime_id")
-			return
+		var runtime db.AgentRuntime
+		if req.RuntimeID != nil {
+			runtime, err = updateQueries.LockAgentRuntimeForAccessChange(r.Context(), params.RuntimeID)
+			if err != nil || runtime.WorkspaceID != existing.WorkspaceID {
+				writeError(w, http.StatusBadRequest, "invalid runtime_id")
+				return
+			}
+			if !h.canUseRuntimeForAgent(r, member, runtime) {
+				writeError(w, http.StatusForbidden, "this runtime is private; ask its owner to grant you access before moving agents onto it")
+				return
+			}
+			if runtime.Visibility == "private" && !service.RuntimeAllowsUser(runtime, existing.OwnerID) {
+				writeError(w, http.StatusForbidden, "the agent owner does not have access to this runtime")
+				return
+			}
+			params.RuntimeMode = pgtype.Text{String: runtime.RuntimeMode, Valid: true}
 		}
-		if !h.canUseRuntimeForAgent(r, member, runtime) {
-			writeError(w, http.StatusForbidden, "this runtime is private; ask its owner to grant you access before moving agents onto it")
-			return
-		}
-		if runtime.Visibility == "private" && !service.RuntimeAllowsUser(runtime, existing.OwnerID) {
-			writeError(w, http.StatusForbidden, "the agent owner does not have access to this runtime")
-			return
-		}
-		params.RuntimeMode = pgtype.Text{String: runtime.RuntimeMode, Valid: true}
 
 		// Runtime row, then agent row: the order teardown and revocation use.
 		// FOR UPDATE waits out an enqueue holding the agent FOR KEY SHARE, so its
@@ -2733,10 +2923,45 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "failed to lock agent")
 			return
 		}
-		if locked.RuntimeID != runtime.ID {
+		if placementWrite {
+			// One write for mode, tool and binding. Pooled clears runtime_id:
+			// inserts COALESCE the agent's runtime first and the claim fence
+			// admits a matching binding without pool eligibility, so a stale
+			// binding would bypass placement. Already-queued runs keep their
+			// stamped runtime; the rebalancer moves the ones no longer eligible.
+			placement := db.SetAgentPlacementParams{ID: existing.ID, PlacementMode: agentPlacementBound, RuntimeID: runtime.ID}
+			if targetPooled {
+				placement = db.SetAgentPlacementParams{
+					ID:                   existing.ID,
+					PlacementMode:        agentPlacementPooled,
+					PoolProvider:         targetTool.Provider,
+					PoolRuntimeProfileID: targetTool.ProfileID,
+				}
+			}
+			if _, err := updateQueries.SetAgentPlacement(r.Context(), placement); err != nil {
+				slog.Warn("update agent: set placement failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
+				writeError(w, http.StatusInternalServerError, "failed to update agent placement")
+				return
+			}
+			// Bound -> pooled: runs queued while bound carry no placement.
+			// Stamp one so they are judged like any pooled run (a NULL
+			// placement would read as team-only and strand them when only
+			// personal machines can run them).
+			if targetPooled && locked.PlacementMode != agentPlacementPooled {
+				if _, err := updateQueries.StampPooledSwitchTaskPlacements(r.Context(), existing.ID); err != nil {
+					slog.Warn("update agent: stamp pooled placements failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
+					writeError(w, http.StatusInternalServerError, "failed to update agent placement")
+					return
+				}
+			}
+		}
+		if req.RuntimeID != nil && locked.RuntimeID != runtime.ID {
 			reassignment, err := updateQueries.ReassignPendingAgentTasksToRuntime(r.Context(), db.ReassignPendingAgentTasksToRuntimeParams{
 				AgentID:      existing.ID,
 				NewRuntimeID: runtime.ID,
+				// Pooled -> bound: the runs leave the pool, so their pool
+				// placement goes too (a bound agent's runs have none).
+				ClearPlacement: placementWrite && !targetPooled,
 			})
 			if err != nil {
 				slog.Warn("update agent: reassign pending tasks failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
@@ -2780,6 +3005,9 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		if pendingMovedTo.Valid {
 			h.TaskService.NotifyRuntimeMayHaveWork(pendingMovedTo)
 		}
+	}
+	if poolToolChanged {
+		h.relocateAfterPoolToolChange(r, updated.ID)
 	}
 	// A cap change can make the agent's queued work claimable right away
 	// (#10455). Nudge its runtime now that the write is visible, as a runtime
@@ -2846,6 +3074,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	invocationAdmission.admitted(r.Context())
 
 	resp := h.agentToResponse(updated)
+	h.attachPoolPresenceLogged(r, &resp, updated)
 	if err := h.enrichAgentResponseWithTargets(r.Context(), &resp, updated.ID); err != nil {
 		slog.Warn("update agent: load invocation targets for response failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
 		writeError(w, http.StatusInternalServerError, "failed to load agent invocation targets")
@@ -3156,6 +3385,7 @@ func (h *Handler) ArchiveAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	actorType, actorID := h.resolveActor(r, userID, wsID)
 	h.publish(protocol.EventAgentArchived, wsID, actorType, actorID, map[string]any{"agent": broadcastAgentResponse(resp)})
+	h.attachPoolPresenceLogged(r, &resp, archived)
 	h.redactAgentMutationResponse(r, archived, actorType, userID, &resp)
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -3192,6 +3422,7 @@ func (h *Handler) RestoreAgent(w http.ResponseWriter, r *http.Request) {
 	userID := requestUserID(r)
 	actorType, actorID := h.resolveActor(r, userID, wsID)
 	h.publish(protocol.EventAgentRestored, wsID, actorType, actorID, map[string]any{"agent": broadcastAgentResponse(resp)})
+	h.attachPoolPresenceLogged(r, &resp, restored)
 	h.redactAgentMutationResponse(r, restored, actorType, userID, &resp)
 	writeJSON(w, http.StatusOK, resp)
 }

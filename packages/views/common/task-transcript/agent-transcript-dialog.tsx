@@ -131,6 +131,7 @@ import {
 } from "./detail-surfaces";
 import { languageForPath } from "./diff-highlight";
 import { useLocale, useT } from "../../i18n";
+import { buildRuntimeMachines } from "../../runtimes/components/runtime-machines";
 import { callDetailsHidden, HiddenDetails, HiddenDetailsNotice } from "./tool-details-hidden";
 import {
   formatTokens,
@@ -275,6 +276,32 @@ function StepIcon({ step, className }: { step: TranscriptStep; className?: strin
 // ─── Run detail row (ⓘ popover) ─────────────────────────────────────────────
 // One labeled fact in the diagnostic popover. When `onCopy` is given the whole
 // row is a copy button (used for the workdir path).
+type AgentsT = ReturnType<typeof useT<"agents">>["t"];
+
+/** Why the pool rebalancer moved a run; unknown reasons read as a rebalance. */
+function movedReasonLabel(reason: string | undefined, t: AgentsT): string {
+  switch (reason) {
+    case "ineligible":
+      return t(($) => $.transcript.details_moved_reason.ineligible);
+    case "home_offline":
+      return t(($) => $.transcript.details_moved_reason.home_offline);
+    case "offline":
+      return t(($) => $.transcript.details_moved_reason.offline);
+    case "busy":
+      return t(($) => $.transcript.details_moved_reason.busy);
+    case "runtime_left_pool":
+      return t(($) => $.transcript.details_moved_reason.runtime_left_pool);
+    case "runtime_deleted":
+      return t(($) => $.transcript.details_moved_reason.runtime_deleted);
+    case "agent_tool_changed":
+      return t(($) => $.transcript.details_moved_reason.agent_tool_changed);
+    case "pool_originator_changed":
+      return t(($) => $.transcript.details_moved_reason.pool_originator_changed);
+    default:
+      return t(($) => $.transcript.details_moved_reason.other);
+  }
+}
+
 function RunDetailRow({
   label,
   value,
@@ -404,6 +431,9 @@ export function AgentTranscriptDialog({
   const [copiedBranch, showCopiedBranch] = useCopyFeedback();
   const [agentInfo, setAgentInfo] = useState<Agent | null>(null);
   const [runtimeInfo, setRuntimeInfo] = useState<AgentRuntime | null>(null);
+  // Title of the machine a pooled run was moved off, once runtimes load.
+  const [movedFromTitle, setMovedFromTitle] = useState<string | null>(null);
+  const movedFrom = task.placement?.moved_from || null;
   const workdirCopyTarget = useMemo(
     () => resolveWorkdirCopyTarget([task]),
     [task],
@@ -707,16 +737,22 @@ export function AgentTranscriptDialog({
       }).catch(() => {});
     }
 
-    if (task.runtime_id) {
+    if (task.runtime_id || movedFrom) {
       api.listRuntimes().then((runtimes) => {
         if (cancelled) return;
         const rt = runtimes.find((r) => r.id === task.runtime_id);
         if (rt) setRuntimeInfo(rt);
+        if (movedFrom) {
+          const machine = buildRuntimeMachines(runtimes, { now: Date.now() }).find(
+            (m) => m.runtimes.some((r) => r.id === movedFrom),
+          );
+          setMovedFromTitle(machine?.title ?? null);
+        }
       }).catch(() => {});
     }
 
     return () => { cancelled = true; };
-  }, [open, task.agent_id, task.runtime_id]);
+  }, [open, task.agent_id, task.runtime_id, movedFrom]);
 
   const reduceMotion = useReducedMotion();
   const isMobile = useIsMobile();
@@ -1013,8 +1049,15 @@ export function AgentTranscriptDialog({
     task.status === "failed"
       ? failureReasonLabel(task.failure_reason, t)
       : cancelReasonLabel(task, t);
+  const movedLabel = movedFrom
+    ? t(($) => $.transcript.details_moved_value, {
+        machine: movedFromTitle ?? t(($) => $.transcript.details_moved_unknown_machine),
+        reason: movedReasonLabel(task.placement?.move_reason, t),
+      })
+    : null;
   const hasRunDetails =
     !!runtimeInfo ||
+    !!movedLabel ||
     !!workdirCopyTarget?.relativePath ||
     !!task.branch_name ||
     !!reasonLabel ||
@@ -1136,6 +1179,11 @@ export function AgentTranscriptDialog({
                       )}
                       {runtimeInfo && (
                         <RunDetailRow label={t(($) => $.transcript.details_mode)} value={runtimeInfo.runtime_mode} />
+                      )}
+                      {/* A pooled run the rebalancer moved: where it left
+                          and why. */}
+                      {movedLabel && (
+                        <RunDetailRow label={t(($) => $.transcript.details_moved_from)} value={movedLabel} />
                       )}
                       {workdirCopyTarget?.relativePath && (
                         <RunDetailRow

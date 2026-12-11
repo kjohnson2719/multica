@@ -485,3 +485,65 @@ describe("buildPresenceMap", () => {
     expect(map.get("a")?.workload).toBe("idle");
   });
 });
+
+// Agent pools: a pooled agent has no runtime of its own, so its availability
+// is the server's projection (any eligible pool machine online), never a
+// runtime lookup.
+describe("pooled agent presence", () => {
+  const pooled = (overrides: Partial<Agent> = {}) =>
+    makeAgent({
+      id: "pooled",
+      runtime_id: "",
+      placement_mode: "pooled",
+      pool_provider: "claude",
+      ...overrides,
+    });
+
+  it("is online when the server says a pool machine is online", () => {
+    const map = buildPresenceMap({
+      agents: [pooled({ runtime_availability: "online" })],
+      runtimes: [],
+      snapshot: [makeTask({ agent_id: "pooled", status: "running" })],
+      now: NOW,
+    });
+    expect(map.get("pooled")?.availability).toBe("online");
+    expect(map.get("pooled")?.workload).toBe("working");
+  });
+
+  it("is offline without the projection (realtime payloads omit it)", () => {
+    const detail = deriveAgentPresenceDetail({
+      agent: pooled(),
+      runtime: null,
+      tasks: [],
+      now: NOW,
+    });
+    expect(detail.availability).toBe("offline");
+  });
+
+  it("ignores a runtime a caller passes for it", () => {
+    // e.g. the run's pool machine, or a binding left in the cache.
+    const offlineMachine = makeRuntime({ status: "offline", last_seen_at: "2026-04-20T00:00:00Z" });
+    expect(
+      deriveAgentPresenceDetail({
+        agent: pooled({ runtime_availability: "online" }),
+        runtime: offlineMachine,
+        tasks: [],
+        now: NOW,
+      }).availability,
+    ).toBe("online");
+    expect(
+      deriveAgentPresenceDetail({
+        agent: pooled({ runtime_availability: "offline" }),
+        runtime: makeRuntime(),
+        tasks: [],
+        now: NOW,
+      }).availability,
+    ).toBe("offline");
+  });
+
+  it("leaves a bound agent on its runtime's health", () => {
+    const bound = makeAgent({ id: "b", runtime_id: "rt-1", runtime_availability: "offline" });
+    const map = buildPresenceMap({ agents: [bound], runtimes: [makeRuntime()], snapshot: [], now: NOW });
+    expect(map.get("b")?.availability).toBe("online");
+  });
+});

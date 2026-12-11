@@ -65,6 +65,9 @@ const (
 	ReasonRuntimeAccessDenied   = dispatch.ReasonRuntimeAccessDenied
 	ReasonRuntimeProfileMissing = dispatch.ReasonRuntimeProfileMissing
 	ReasonAgentRuntimeRequired  = dispatch.ReasonAgentRuntimeRequired
+	ReasonAgentPoolNoMachine    = dispatch.ReasonAgentPoolNoMachine
+	// ReasonAgentPoolNoLocalDirectoryMachine: see dispatch.
+	ReasonAgentPoolNoLocalDirectoryMachine = dispatch.ReasonAgentPoolNoLocalDirectoryMachine
 	ReasonAttributionBlocked    = dispatch.ReasonAttributionBlocked
 	ReasonAlreadyActive         = dispatch.ReasonAlreadyActive
 	ReasonSelfTriggerSuppressed = dispatch.ReasonSelfTriggerSuppressed
@@ -135,6 +138,10 @@ func dispatchBlockedFallbackMessage(code DispatchReasonCode) string {
 		return "the target's agent CLI is missing a runtime profile on its machine"
 	case ReasonAgentRuntimeRequired:
 		return "the target needs a runtime"
+	case ReasonAgentPoolNoMachine:
+		return "no machine in the pool can run the target's tool"
+	case ReasonAgentPoolNoLocalDirectoryMachine:
+		return "no machine in the pool has this project's local directory"
 	case ReasonAttributionBlocked:
 		return "the run couldn't be attributed to a responsible member"
 	case ReasonAlreadyActive:

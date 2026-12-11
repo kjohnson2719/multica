@@ -144,6 +144,17 @@
     "diagnostics_cli": "CLI",
     "diagnostics_visibility": "公開範囲",
     "concurrency_title": "同時実行数",
+    "pool_role_title": "プールでの役割",
+    "pool_role_label": {
+      "none": "プールに参加しない",
+      "team": "チームサーバー",
+      "personal": "個人用：自分の実行のみ"
+    },
+    "pool_role_team_hint": "誰が起動したプールエージェントの実行でも、このマシンとその CLI のログインが使われます。",
+    "pool_role_machine_hint": "このマシン上のあなたのすべてのランタイムに適用されます。",
+    "pool_role_mixed": "混在",
+    "pool_role_mixed_hint": "このマシンのランタイムのロールが異なります。1 つ選ぶとすべてに適用されます。",
+    "pool_role_toast_failed": "プールでの役割を更新できませんでした",
     "concurrency_none": "制限なし",
     "concurrency_hint": "このランタイム上のすべてのエージェントで同時に行える実行の最大数（{{min}}–{{max}}）。空欄にすると制限なし。",
     "toast_concurrency_failed": "同時実行数の上限を更新できませんでした",

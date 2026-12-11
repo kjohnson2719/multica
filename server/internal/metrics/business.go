@@ -874,6 +874,7 @@ func claimDecisionSeries() []claimDecisionSeriesKey {
 		{"", "runtime_no_capacity", "runtime_concurrency_cap"},
 		{"", "no_runtime", "agent_unbound"},
 		{"", "runtime_mismatch", "agent_rebound"},
+		{"", "pool_ineligible", "pool_ineligible"},
 		{"", "error_get_agent", "error"},
 		{"", "error_count_running", "error"},
 		{"", "error_claim", "error"},

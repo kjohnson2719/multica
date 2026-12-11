@@ -74,6 +74,8 @@
   "failure": {
     "invocation_not_allowed": "You no longer have permission to run this agent, so the message was not sent.",
     "agent_runtime_required": "Bind a runtime to this agent before sending a message.",
+    "agent_pool_no_local_directory_machine": "Message not sent — no machine in the pool has this project's local directory.",
+    "agent_pool_no_machine": "Message not sent — no machine in the pool can run this agent's CLI.",
     "runtime_access_denied": "Message not sent — {{detail}}",
     "default": "Your message could not be sent. Please try again.",
     "runtime_access_recovery": "This agent's private runtime isn't accessible. Make the runtime public, or bind the agent to an accessible runtime."
@@ -110,6 +112,7 @@
     "queued_expired": "Expired in queue",
     "runtime_offline": "Daemon offline",
     "runtime_reconnect_timeout": "Daemon did not reconnect in time",
+    "agent_pool_no_machine": "No machine in the pool could run this agent's CLI",
     "runtime_recovery": "Daemon restarted",
     "timeout": "Run timed out",
     "cleanup_unconfirmed": "Couldn't confirm the agent process stopped",

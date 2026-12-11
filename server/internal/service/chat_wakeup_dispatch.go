@@ -50,7 +50,7 @@ func (s *TaskService) enqueueChatWakeupTaskTx(
 	if agent.ArchivedAt.Valid {
 		return db.AgentTaskQueue{}, ErrChatTaskAgentArchived
 	}
-	if !agent.RuntimeID.Valid {
+	if !AgentHasExecutionTarget(agent) {
 		return db.AgentTaskQueue{}, ErrChatTaskAgentNoRuntime
 	}
 
@@ -80,24 +80,27 @@ func (s *TaskService) enqueueChatWakeupTaskTx(
 		forceFresh = generation.PendingFresh
 	}
 
-	task, err := qtx.CreateChatTask(ctx, db.CreateChatTaskParams{
-		ID:                   dbid.NewV7(),
-		AgentID:              session.AgentID,
-		RuntimeID:            agent.RuntimeID,
-		Priority:             2,
-		ChatSessionID:        session.ID,
-		InitiatorUserID:      w.RequesterID,
-		OriginatorUserID:     w.RequesterID,
-		AccountableUserID:    prepared.accountableUser,
-		ForceFreshSession:    pgtype.Bool{Bool: forceFresh, Valid: true},
-		RuntimeMcpOverlay:    prepared.runtimeOverlay.Overlay,
-		RuntimeConnectedApps: prepared.runtimeOverlay.ConnectedApps,
-		OriginatorSource:     prepared.attrSource,
-		TriggerEvidenceKind:  prepared.attrEvidenceKind,
-		TriggerEvidenceRefID: session.ID,
-		ChannelContextRevision: pgtype.Int8{
-			Int64: contextRevision, Valid: contextRevision > 0,
-		},
+	scope := PlacementScope{ChatSessionID: session.ID, OriginatorUserID: prepared.poolOriginator, FreshSession: forceFresh}
+	task, err := s.insertPlacedTask(ctx, qtx, agent, scope, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+		return qtx.CreateChatTask(ctx, db.CreateChatTaskParams{
+			ID:                   dbid.NewV7(),
+			AgentID:              session.AgentID,
+			RuntimeID:            runtimeID,
+			Priority:             2,
+			ChatSessionID:        session.ID,
+			InitiatorUserID:      w.RequesterID,
+			OriginatorUserID:     w.RequesterID,
+			AccountableUserID:    prepared.accountableUser,
+			ForceFreshSession:    pgtype.Bool{Bool: forceFresh, Valid: true},
+			RuntimeMcpOverlay:    prepared.runtimeOverlay.Overlay,
+			RuntimeConnectedApps: prepared.runtimeOverlay.ConnectedApps,
+			OriginatorSource:     prepared.attrSource,
+			TriggerEvidenceKind:  prepared.attrEvidenceKind,
+			TriggerEvidenceRefID: session.ID,
+			ChannelContextRevision: pgtype.Int8{
+				Int64: contextRevision, Valid: contextRevision > 0,
+			},
+		})
 	})
 	if err != nil {
 		return db.AgentTaskQueue{}, fmt.Errorf("create chat wakeup task: %w", err)

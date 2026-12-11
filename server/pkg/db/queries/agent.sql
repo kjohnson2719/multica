@@ -68,7 +68,8 @@ INSERT INTO agent (
     instructions, custom_env, custom_args, mcp_config, model, thinking_level,
     service_tier, conversation_starters,
     composio_toolkit_allowlist, permission_mode,
-    custom_env_sealed, custom_args_sealed, mcp_config_sealed
+    custom_env_sealed, custom_args_sealed, mcp_config_sealed,
+    placement_mode, pool_provider, pool_runtime_profile_id
 ) VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9, $10,
@@ -76,7 +77,11 @@ INSERT INTO agent (
     $17, COALESCE(sqlc.narg('conversation_starters')::jsonb, '[]'::jsonb),
     sqlc.narg('composio_toolkit_allowlist')::text[],
     COALESCE(sqlc.narg('permission_mode'), 'private'),
-    sqlc.narg('custom_env_sealed')::bytea, sqlc.narg('custom_args_sealed')::bytea, sqlc.narg('mcp_config_sealed')::bytea
+    sqlc.narg('custom_env_sealed')::bytea, sqlc.narg('custom_args_sealed')::bytea, sqlc.narg('mcp_config_sealed')::bytea,
+    -- A pooled agent has no runtime_id; its tool is pool_provider or
+    -- pool_runtime_profile_id (exactly one).
+    COALESCE(sqlc.narg('placement_mode')::text, 'bound'),
+    sqlc.narg('pool_provider')::text, sqlc.narg('pool_runtime_profile_id')::uuid
 )
 RETURNING *;
 
@@ -168,6 +173,28 @@ UPDATE agent SET
     updated_at = now()
 WHERE id = $1
 RETURNING *;
+
+-- name: SetAgentPlacement :one
+-- Writes an agent's placement as one unit: mode, pool tool, and binding. A
+-- pooled agent stores runtime_id NULL (task inserts COALESCE the agent's
+-- runtime_id first, so a stale binding would bypass placement); a bound agent
+-- stores no pool tool. Callers hold the agent row FOR UPDATE.
+UPDATE agent SET
+    placement_mode = sqlc.arg(placement_mode)::text,
+    pool_provider = sqlc.narg(pool_provider)::text,
+    pool_runtime_profile_id = sqlc.narg(pool_runtime_profile_id)::uuid,
+    runtime_id = sqlc.narg(runtime_id)::uuid,
+    updated_at = now()
+WHERE id = sqlc.arg(id)
+RETURNING *;
+
+-- name: ListAgentQueuedTaskRuntimeIDs :many
+-- The runtimes an agent's queued tasks are stamped on.
+SELECT DISTINCT runtime_id::uuid AS runtime_id
+FROM agent_task_queue
+WHERE agent_id = $1
+  AND status = 'queued'
+  AND runtime_id IS NOT NULL;
 
 -- name: GetAgentToolDetailsReaders :one
 -- Who may read the inputs and outputs of the agent's tool calls. Readers is
@@ -338,6 +365,7 @@ SELECT * FROM agent
 WHERE runtime_id = @runtime_id
   AND owner_id IS DISTINCT FROM @runtime_owner_id
   AND NOT COALESCE(owner_id = ANY(@shared_with::uuid[]), false)
+  AND placement_mode <> 'pooled'
 ORDER BY name ASC;
 
 -- name: ListNonOwnerAgentsByRuntimeForUpdate :many
@@ -347,6 +375,7 @@ SELECT * FROM agent
 WHERE runtime_id = @runtime_id
   AND owner_id IS DISTINCT FROM @runtime_owner_id
   AND NOT COALESCE(owner_id = ANY(@shared_with::uuid[]), false)
+  AND placement_mode <> 'pooled'
 ORDER BY id
 FOR UPDATE NOWAIT;
 
@@ -582,8 +611,9 @@ WHERE id = $1 AND issue_id IS NULL
 -- The retry is stamped with the agent's current runtime, as an enqueue is.
 -- Claims fence on agent.runtime_id = task.runtime_id, so a retry stamped with a
 -- runtime the agent moved off while the parent ran would be claimable by neither
--- daemon (#10717); UpdateAgent re-stamps only rows queued at switch time. An
--- unbound agent keeps the parent's runtime. A retry that moves leaves the
+-- daemon (#10717); UpdateAgent re-stamps only rows queued at switch time. A
+-- pooled agent has no runtime of its own: the caller places the retry and
+-- passes runtime_id. An unbound agent keeps the parent's runtime. A retry that moves leaves the
 -- parent's session behind: it belongs to the runtime that recorded it, and an
 -- attempt that ends before reporting its own would file it under the new one,
 -- where the next claim would be told to resume it.
@@ -612,13 +642,13 @@ INSERT INTO agent_task_queue (
     channel_context_revision, handoff_note, workflow_step, id
 )
 SELECT
-    p.agent_id, COALESCE(a.runtime_id, p.runtime_id), p.issue_id, p.chat_session_id, p.autopilot_run_id,
+    p.agent_id, COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid, p.runtime_id), p.issue_id, p.chat_session_id, p.autopilot_run_id,
     p.doc_id, p.doc_thread_id, p.doc_comment_id,
     CASE WHEN sqlc.narg(fire_at)::timestamptz IS NOT NULL THEN 'deferred' ELSE 'queued' END,
     CASE WHEN p.chat_session_id IS NOT NULL THEN GREATEST(p.priority, 3) ELSE p.priority END,
     p.trigger_comment_id, p.coalesced_comment_ids, p.trigger_summary, p.context,
     CASE WHEN p.failure_reason IS NOT DISTINCT FROM 'codex_semantic_inactivity'
-              OR COALESCE(a.runtime_id, p.runtime_id) IS DISTINCT FROM p.runtime_id THEN NULL
+              OR COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid, p.runtime_id) IS DISTINCT FROM p.runtime_id THEN NULL
          ELSE p.session_id END,
     p.work_dir,
     p.attempt + 1, COALESCE(sqlc.narg(max_attempts)::int, p.max_attempts), p.id,
@@ -644,7 +674,7 @@ SELECT
 FROM agent_task_queue p
 LEFT JOIN agent a ON a.id = p.agent_id
 WHERE p.id = $1
-  AND lock_task_owner_rows(p.agent_id, p.issue_id, COALESCE(a.runtime_id, p.runtime_id))
+  AND lock_task_owner_rows(p.agent_id, p.issue_id, COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid, p.runtime_id))
 ON CONFLICT (issue_id, agent_id, (COALESCE(comment_thread_id, '00000000-0000-0000-0000-000000000000'::uuid))) WHERE status IN ('queued', 'dispatched')
        OR (status = 'deferred' AND context->>'channel_issue_media_pending' = 'true')
 DO NOTHING
@@ -665,7 +695,8 @@ UPDATE agent_task_queue SET workflow_step = @workflow_step WHERE id = @id;
 -- The caller locks and transfers the pending issue_source_context in the same
 -- transaction. lock_task_owner_rows provides the usual workspace-teardown
 -- fence; a deleted workspace therefore yields pgx.ErrNoRows and no task. Like
--- CreateRetryTask, the run is stamped with the agent's current runtime (#10717).
+-- CreateRetryTask, the run is stamped with the agent's current runtime (#10717),
+-- or for a pooled agent with the runtime_id the caller placed it on.
 INSERT INTO agent_task_queue (
     agent_id, runtime_id, status, priority, context,
     force_fresh_session, is_leader_task, squad_id, usage_squad_id,
@@ -674,7 +705,7 @@ INSERT INTO agent_task_queue (
     originator_source, rerun_of_task_id, id
 )
 SELECT
-    p.agent_id, COALESCE(a.runtime_id, p.runtime_id), 'queued', p.priority, p.context,
+    p.agent_id, COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid, p.runtime_id), 'queued', p.priority, p.context,
     TRUE, p.is_leader_task, p.squad_id, p.usage_squad_id,
     sqlc.arg(actor_user_id), sqlc.arg(actor_user_id),
     sqlc.narg(runtime_mcp_overlay), sqlc.narg(runtime_connected_apps),
@@ -686,7 +717,7 @@ WHERE p.id = sqlc.arg(source_task_id)
   AND p.issue_id IS NULL
   AND p.chat_session_id IS NULL
   AND p.autopilot_run_id IS NULL
-  AND lock_task_owner_rows(p.agent_id, p.issue_id, COALESCE(a.runtime_id, p.runtime_id))
+  AND lock_task_owner_rows(p.agent_id, p.issue_id, COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid, p.runtime_id))
 RETURNING *;
 
 -- name: DeleteUnstartedQuickCreateRetryTask :execrows
@@ -735,15 +766,23 @@ RETURNING *;
 --
 -- Same fence-verdict shape as ReassignTasksToRuntime: FenceOk = false must
 -- abort the rebind rather than commit a binding with stranded rows.
+--
+-- clear_placement is set when a pooled agent becomes bound: its pending rows
+-- drop their pool placement (a bound agent's runs have none), including rows
+-- already on the new runtime. A bound -> bound rebind passes false.
 WITH fence AS MATERIALIZED (
     SELECT lock_task_owner_rows(@agent_id, NULL, @new_runtime_id) AS ok
 ),
 reassigned AS (
     UPDATE agent_task_queue
-    SET runtime_id = @new_runtime_id
+    SET runtime_id = @new_runtime_id,
+        placement = CASE WHEN sqlc.arg(clear_placement)::boolean THEN NULL ELSE placement END
     WHERE agent_id = @agent_id
       AND status IN ('queued', 'deferred')
-      AND runtime_id IS DISTINCT FROM @new_runtime_id
+      AND (
+          runtime_id IS DISTINCT FROM @new_runtime_id
+          OR (sqlc.arg(clear_placement)::boolean AND placement IS NOT NULL)
+      )
       AND (SELECT ok FROM fence)
     RETURNING id
 )
@@ -865,7 +904,13 @@ WHERE id = (
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
             -- A task's persisted runtime is not authority after an agent rebind.
-            AND a.runtime_id = atq.runtime_id
+            AND (
+                (a.placement_mode <> 'pooled' AND a.runtime_id = atq.runtime_id)
+                -- A pooled agent has no binding: its task's stamped runtime must
+                -- still be pool-eligible for the task's pool originator.
+                OR (a.placement_mode = 'pooled'
+                    AND pool_runtime_eligible(a.id, atq.runtime_id, NULLIF(atq.placement->>'pool_originator', '')::uuid))
+            )
             -- Queued private-runtime rows are claimable so the handler can
             -- settle an owner mismatch through the existing FailTask path
             -- before daemon delivery. Public runtimes remain shareable across
@@ -1015,9 +1060,18 @@ WHERE id = (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
             AND (
-                r.visibility = 'public'
+                (a.placement_mode <> 'pooled' AND a.runtime_id = atq.runtime_id)
+                -- A pooled agent has no binding: its task's stamped runtime must
+                -- still be pool-eligible for the task's pool originator.
+                OR (a.placement_mode = 'pooled'
+                    AND pool_runtime_eligible(a.id, atq.runtime_id, NULLIF(atq.placement->>'pool_originator', '')::uuid))
+            )
+            AND (
+                -- Pool eligibility above replaces the owner fence for pooled
+                -- agents: pool_role decides who may use the machine.
+                a.placement_mode = 'pooled'
+                OR r.visibility = 'public'
                 OR (
                     r.visibility = 'private'
                     AND (
@@ -1066,9 +1120,18 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
             AND (
-                r.visibility = 'public'
+                (a.placement_mode <> 'pooled' AND a.runtime_id = atq.runtime_id)
+                -- A pooled agent has no binding: its task's stamped runtime must
+                -- still be pool-eligible for the task's pool originator.
+                OR (a.placement_mode = 'pooled'
+                    AND pool_runtime_eligible(a.id, atq.runtime_id, NULLIF(atq.placement->>'pool_originator', '')::uuid))
+            )
+            AND (
+                -- Pool eligibility above replaces the owner fence for pooled
+                -- agents: pool_role decides who may use the machine.
+                a.placement_mode = 'pooled'
+                OR r.visibility = 'public'
                 OR (
                     r.visibility = 'private'
                     AND (
@@ -1117,9 +1180,18 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
             AND (
-                r.visibility = 'public'
+                (a.placement_mode <> 'pooled' AND a.runtime_id = atq.runtime_id)
+                -- A pooled agent has no binding: its task's stamped runtime must
+                -- still be pool-eligible for the task's pool originator.
+                OR (a.placement_mode = 'pooled'
+                    AND pool_runtime_eligible(a.id, atq.runtime_id, NULLIF(atq.placement->>'pool_originator', '')::uuid))
+            )
+            AND (
+                -- Pool eligibility above replaces the owner fence for pooled
+                -- agents: pool_role decides who may use the machine.
+                a.placement_mode = 'pooled'
+                OR r.visibility = 'public'
                 OR (
                     r.visibility = 'private'
                     AND (
@@ -2007,7 +2079,21 @@ SET coalesced_comment_ids = (
     trigger_evidence_kind = sqlc.narg('new_trigger_evidence_kind'),
     trigger_evidence_ref_id = sqlc.narg('new_trigger_evidence_ref_id')::uuid,
     runtime_mcp_overlay = sqlc.narg('new_runtime_mcp_overlay'),
-    runtime_connected_apps = sqlc.narg('new_runtime_connected_apps')
+    runtime_connected_apps = sqlc.narg('new_runtime_connected_apps'),
+    -- A pooled agent's run follows its pool originator (the human whose
+    -- personal machine may run it): re-attribution moves that too, so the run
+    -- can no longer be claimed on the previous human's personal machine. The
+    -- caller relocates it off a machine that is no longer eligible. Bound
+    -- agents' placement is untouched.
+    placement = CASE
+        WHEN NOT EXISTS (
+            SELECT 1 FROM agent pa
+            WHERE pa.id = agent_task_queue.agent_id AND pa.placement_mode = 'pooled'
+        ) THEN placement
+        ELSE (COALESCE(placement, '{}'::jsonb) - 'pool_originator')
+            || CASE WHEN sqlc.narg('new_pool_originator')::uuid IS NULL THEN '{}'::jsonb
+                    ELSE jsonb_build_object('pool_originator', sqlc.narg('new_pool_originator')::uuid::text) END
+    END
 WHERE id = (
     SELECT t.id FROM agent_task_queue t
     WHERE t.context->>'wakeup_id' IS NULL AND t.issue_id = @issue_id
@@ -2301,7 +2387,7 @@ WHERE recovery.author_type = 'system'
       ELSE source_status.category
   END IN ('unstarted', 'started')
   AND source_agent.archived_at IS NULL
-  AND source_agent.runtime_id IS NOT NULL
+  AND (source_agent.runtime_id IS NOT NULL OR source_agent.placement_mode = 'pooled')
   AND source_agent.workspace_id = source_issue.workspace_id
   AND NOT EXISTS (
       SELECT 1
@@ -2396,7 +2482,13 @@ WHERE atq.runtime_id = $1
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND (
+            (a.placement_mode <> 'pooled' AND a.runtime_id = atq.runtime_id)
+            -- A pooled agent has no binding: its task's stamped runtime must
+            -- still be pool-eligible for the task's pool originator.
+            OR (a.placement_mode = 'pooled'
+                AND pool_runtime_eligible(a.id, atq.runtime_id, NULLIF(atq.placement->>'pool_originator', '')::uuid))
+        )
         AND (
             r.visibility = 'public'
             OR r.visibility = 'private'
@@ -2515,7 +2607,13 @@ WHERE atq.runtime_id = ANY(@runtime_ids::uuid[])
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND (
+            (a.placement_mode <> 'pooled' AND a.runtime_id = atq.runtime_id)
+            -- A pooled agent has no binding: its task's stamped runtime must
+            -- still be pool-eligible for the task's pool originator.
+            OR (a.placement_mode = 'pooled'
+                AND pool_runtime_eligible(a.id, atq.runtime_id, NULLIF(atq.placement->>'pool_originator', '')::uuid))
+        )
         AND (
             r.visibility = 'public'
             OR r.visibility = 'private'
@@ -3035,6 +3133,18 @@ SET coalesced_comment_ids = CASE
     runtime_connected_apps = CASE
         WHEN sqlc.narg('new_trigger_comment_id')::uuid IS NULL THEN runtime_connected_apps
         ELSE sqlc.narg('new_runtime_connected_apps')
+    END,
+    -- Pooled agents: the pool originator moves with the attribution (see
+    -- MergeCommentIntoPendingTask). Bound agents' placement is untouched.
+    placement = CASE
+        WHEN sqlc.narg('new_trigger_comment_id')::uuid IS NULL THEN placement
+        WHEN NOT EXISTS (
+            SELECT 1 FROM agent pa
+            WHERE pa.id = agent_task_queue.agent_id AND pa.placement_mode = 'pooled'
+        ) THEN placement
+        ELSE (COALESCE(placement, '{}'::jsonb) - 'pool_originator')
+            || CASE WHEN sqlc.narg('new_pool_originator')::uuid IS NULL THEN '{}'::jsonb
+                    ELSE jsonb_build_object('pool_originator', sqlc.narg('new_pool_originator')::uuid::text) END
     END
 WHERE id = (
     SELECT t.id FROM agent_task_queue t

@@ -8,8 +8,14 @@ import {
   ChevronRight,
   Lock,
   Monitor,
+  Network,
 } from "@multica/ui/icons";
-import { isRuntimeUsableForUser } from "@multica/core/runtimes";
+import { useFeatureEnabled } from "@multica/core/config";
+import { AGENT_POOLS_V1_FLAG } from "@multica/core/feature-flags";
+import {
+  isRuntimeUsableForUser,
+  providerDisplayName,
+} from "@multica/core/runtimes";
 import type { AgentRuntime, MemberWithUser } from "@multica/core/types";
 import { ActorAvatar } from "../../../common/actor-avatar";
 import {
@@ -23,10 +29,27 @@ import {
   type RuntimeMachine,
 } from "../../../runtimes/components/runtime-machines";
 import { Label } from "@multica/ui/components/ui/label";
+import type { PoolToolOption } from "../pool-tools";
 import { CHIP_CLASS } from "./chip";
 import { useT } from "../../../i18n";
 
 type Filter = "mine" | "all";
+
+/**
+ * The pool as a place to run (agent pools). Offered while the pools flag is
+ * on; an agent that is already pooled keeps showing it so it can change its
+ * CLI or go back to a runtime.
+ */
+export interface RuntimePickerPool {
+  tools: PoolToolOption[];
+  /** The pooled agent's built-in CLI; null when the agent is bound. */
+  provider: string | null;
+  /** True for a pooled agent; defaults to `provider != null`. */
+  pooled?: boolean;
+  /** Label for the pooled agent's CLI when it is a custom runtime profile. */
+  toolLabel?: string;
+  onSelect: (provider: string) => Promise<void> | void;
+}
 
 // How many provider logos a machine row previews before collapsing to "+N".
 const MACHINE_PROVIDER_PREVIEW = 4;
@@ -48,6 +71,7 @@ export function RuntimePicker({
   canEdit = true,
   variant = "chip",
   showLabel = true,
+  pool,
   onChange,
 }: {
   value: string;
@@ -58,17 +82,29 @@ export function RuntimePicker({
   canEdit?: boolean;
   variant?: "chip" | "field";
   showLabel?: boolean;
+  pool?: RuntimePickerPool;
   onChange: (runtimeId: string) => Promise<void> | void;
 }) {
   const { t } = useT("agents");
+  const poolsEnabled = useFeatureEnabled(AGENT_POOLS_V1_FLAG, false);
   const [open, setOpen] = useState(false);
+  // Level 2 for the pool: its CLIs instead of a machine's runtimes.
+  const [poolOpen, setPoolOpen] = useState(false);
+  const pooled = !!pool && (pool.pooled ?? pool.provider != null);
+  const showPool =
+    !!pool && (poolsEnabled || pooled) && (pool.tools.length > 0 || pooled);
+  const poolToolLabel = pool
+    ? pool.toolLabel ?? (pool.provider ? providerDisplayName(pool.provider) : "")
+    : "";
   const [filter, setFilter] = useState<Filter>("mine");
   // Level 2 target. `null` shows the machine list; a machine id shows that
   // machine's runtimes. Falls back to the machine list at render time when
   // the id no longer resolves (e.g. the daemon was GC'd over WS).
   const [machineId, setMachineId] = useState<string | null>(null);
 
-  const selected = runtimes.find((r) => r.id === value) ?? null;
+  const selected = pooled
+    ? null
+    : runtimes.find((r) => r.id === value) ?? null;
 
   // Same predicate the create / duplicate / builder surfaces use, so a
   // runtime this picker locks is exactly the one the API and CLI refuse
@@ -105,11 +141,14 @@ export function RuntimePicker({
   // (chip, read-only field, tooltips). The dedupe guard covers runtimes
   // whose whole label already is the machine title (single unnamed cloud
   // workers and the like).
-  const combinedLabel = selected
-    ? selectedMachine && selectedMachine.title !== selectedLabel
-      ? `${selectedLabel} · ${selectedMachine.title}`
-      : (selectedLabel ?? "")
-    : t(($) => $.pickers.runtime_none);
+  const combinedLabel = pooled
+    ? t(($) => $.pickers.pool_trigger, { tool: poolToolLabel })
+    : selected
+      ? selectedMachine && selectedMachine.title !== selectedLabel
+        ? `${selectedLabel} · ${selectedMachine.title}`
+        : (selectedLabel ?? "")
+      : t(($) => $.pickers.runtime_none);
+  const EmptyIcon = pooled ? Network : Monitor;
 
   const isOnline = selected?.status === "online";
 
@@ -117,7 +156,7 @@ export function RuntimePicker({
     const icon = selected ? (
       <ProviderLogo provider={selected.provider} className="h-4 w-4 shrink-0" />
     ) : (
-      <Monitor
+      <EmptyIcon
         className="h-4 w-4 shrink-0 text-muted-foreground"
         aria-hidden="true"
       />
@@ -153,7 +192,7 @@ export function RuntimePicker({
             className="h-3 w-3 shrink-0"
           />
         ) : (
-          <Monitor className="h-3 w-3 shrink-0" />
+          <EmptyIcon className="h-3 w-3 shrink-0" />
         )}
         <span className="min-w-0 truncate font-mono">{combinedLabel}</span>
         {selected && (
@@ -167,7 +206,9 @@ export function RuntimePicker({
     );
   }
 
-  const triggerTitle = selected
+  const triggerTitle = pooled
+    ? t(($) => $.pickers.pool_tooltip, { tool: poolToolLabel })
+    : selected
     ? t(($) => $.pickers.runtime_tooltip, {
         name: combinedLabel,
         status: isOnline ? t(($) => $.pickers.runtime_online) : t(($) => $.pickers.runtime_offline),
@@ -193,7 +234,11 @@ export function RuntimePicker({
   };
 
   const handleOpenChange = (next: boolean) => {
-    if (next) {
+    // A pooled agent opens on the pool's CLIs, where its selection lives.
+    setPoolOpen(next && pooled && showPool);
+    if (next && pooled && showPool) {
+      setMachineId(null);
+    } else if (next) {
       // Land where the selection lives. Widen to the All scope first when
       // the selected runtime isn't ours — the Mine list can never contain
       // its machine. With no selection, a single-machine list is pure
@@ -222,8 +267,17 @@ export function RuntimePicker({
 
   const select = async (id: string) => {
     setOpen(false);
-    if (id !== value) await onChange(id);
+    if (pooled || id !== value) await onChange(id);
   };
+
+  const selectPoolTool = async (provider: string) => {
+    setOpen(false);
+    if (!pool || (pooled && provider === pool.provider)) return;
+    await pool.onSelect(provider);
+  };
+
+  const poolMachinesLabel = (count: number) =>
+    t(($) => $.pickers.pool_machines_online, { count });
 
   const drilled = machineId
     ? machines.find((m) => m.id === machineId) ?? null
@@ -267,7 +321,7 @@ export function RuntimePicker({
               }
             />
           ) : (
-            <Monitor
+            <EmptyIcon
               className={
                 variant === "field"
                   ? "h-4 w-4 shrink-0 text-muted-foreground"
@@ -315,7 +369,19 @@ export function RuntimePicker({
         </>
       }
       header={
-        drilled ? (
+        poolOpen ? (
+          <button
+            type="button"
+            onClick={() => setPoolOpen(false)}
+            aria-label={t(($) => $.pickers.runtime_back_to_machines)}
+            className="flex w-full items-center gap-2 px-2 py-2 text-left text-body transition-colors hover:bg-muted/60"
+          >
+            <ChevronLeft className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate font-medium">
+              {t(($) => $.pickers.pool)}
+            </span>
+          </button>
+        ) : drilled ? (
           <button
             type="button"
             onClick={() => setMachineId(null)}
@@ -350,7 +416,29 @@ export function RuntimePicker({
         ) : undefined
       }
     >
-      {drilled ? (
+      {poolOpen && pool ? (
+        pool.tools.length === 0 ? (
+          <p className="px-2 py-3 text-center text-caption text-muted-foreground">
+            {t(($) => $.pickers.pool_tools_empty)}
+          </p>
+        ) : (
+          pool.tools.map((tool) => (
+            <PickerItem
+              key={tool.provider}
+              selected={pooled && tool.provider === pool.provider}
+              onClick={() => void selectPoolTool(tool.provider)}
+            >
+              <ProviderLogo provider={tool.provider} className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate text-body font-medium">
+                {providerDisplayName(tool.provider)}
+              </span>
+              <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
+                {poolMachinesLabel(tool.machinesOnline)}
+              </span>
+            </PickerItem>
+          ))
+        )
+      ) : drilled ? (
         drilled.runtimes.map((rt) => {
           const owner = getOwner(rt.owner_id);
           const rtOnline = rt.status === "online";
@@ -402,12 +490,35 @@ export function RuntimePicker({
             </PickerItem>
           );
         })
-      ) : machines.length === 0 ? (
+      ) : machines.length === 0 && !showPool ? (
         <p className="px-2 py-3 text-center text-caption text-muted-foreground">
           {t(($) => $.pickers.runtime_empty)}
         </p>
       ) : (
-        machines.map((machine) => {
+        <>
+        {showPool && (
+          <button
+            type="button"
+            data-picker-item
+            onClick={() => setPoolOpen(true)}
+            className="flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left text-body transition-colors hover:bg-accent"
+          >
+            <Network className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-body font-medium">
+                {t(($) => $.pickers.pool)}
+              </div>
+              <div className="mt-0.5 truncate text-caption text-muted-foreground">
+                {t(($) => $.pickers.pool_hint)}
+              </div>
+            </div>
+            {pooled && (
+              <Check className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            )}
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-faint-foreground" />
+          </button>
+        )}
+        {machines.map((machine) => {
           const owner = machineOwner(machine);
           const containsSelection = machine.runtimes.some(
             (r) => r.id === value,
@@ -476,7 +587,8 @@ export function RuntimePicker({
               <ChevronRight className="h-3.5 w-3.5 shrink-0 text-faint-foreground" />
             </button>
           );
-        })
+        })}
+        </>
       )}
     </PropertyPicker>
   );

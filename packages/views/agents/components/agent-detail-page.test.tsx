@@ -157,6 +157,8 @@ vi.mock("@multica/core/hooks", () => ({
   useWorkspaceId: () => "ws-1",
 }));
 vi.mock("@multica/core/agents", () => ({
+  agentPlacementMode: (agent: { placement_mode?: string }) =>
+    agent.placement_mode === "pooled" ? "pooled" : "bound",
   isAgentRuntimeBound: (agent: { runtime_id: string; runtime_bound?: boolean }) =>
     agent.runtime_bound !== false && agent.runtime_id.length > 0,
   useWorkspacePresenceMap: () => ({ byAgent: presenceRef.current }),

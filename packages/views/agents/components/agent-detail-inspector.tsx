@@ -151,6 +151,10 @@ export function AgentDetailInspector({
 
   const {
     qoderRuntime,
+    pooled,
+    pool,
+    provider,
+    modelRuntimeId,
     canDiscoverRuntimeModels,
     runtimeOptions,
     changeModel,
@@ -310,11 +314,12 @@ export function AgentDetailInspector({
                 <RuntimePicker
                   variant="field"
                   showLabel={false}
-                  value={agent.runtime_id}
+                  value={pooled ? "" : agent.runtime_id}
                   runtimes={runtimeOptions}
                   members={members}
                   currentUserId={currentUserId}
                   canEdit={canEdit && !qoderRuntime}
+                  pool={pool}
                   onChange={changeRuntime}
                 />
               </SettingsRow>
@@ -327,7 +332,7 @@ export function AgentDetailInspector({
                     <ModelPicker
                       variant="field"
                       showLabel={false}
-                      runtimeId={agent.runtime_id}
+                      runtimeId={modelRuntimeId}
                       runtimeOnline={canDiscoverRuntimeModels}
                       value={agent.model ?? ""}
                       canEdit={canEdit}
@@ -336,9 +341,9 @@ export function AgentDetailInspector({
                   </SettingsRow>
                   <ThinkingSettingField
                     label={t(($) => $.inspector.prop_thinking)}
-                    runtimeId={agent.runtime_id}
+                    runtimeId={modelRuntimeId}
                     runtimeOnline={canDiscoverRuntimeModels}
-                    provider={runtime?.provider ?? ""}
+                    provider={provider}
                     model={agent.model ?? ""}
                     value={agent.thinking_level ?? ""}
                     canEdit={canEdit}
@@ -348,9 +353,9 @@ export function AgentDetailInspector({
                   />
                   <ServiceTierSettingField
                     label={t(($) => $.inspector.prop_speed)}
-                    runtimeId={agent.runtime_id}
+                    runtimeId={modelRuntimeId}
                     runtimeOnline={canDiscoverRuntimeModels}
-                    provider={runtime?.provider ?? ""}
+                    provider={provider}
                     model={agent.model ?? ""}
                     value={agent.service_tier ?? ""}
                     canEdit={canEdit}

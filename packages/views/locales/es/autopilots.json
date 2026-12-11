@@ -73,6 +73,8 @@
     "run_blocked_invocation_not_allowed": "No disparada: no tienes permiso para usar el agente de esta automatización",
     "run_blocked_runtime_offline": "No disparado: el runtime del agente está desconectado",
     "run_blocked_agent_runtime_required": "No disparado: el agente no tiene runtime; vincula uno para ejecutarlo",
+    "run_blocked_agent_pool_no_machine": "No disparado: ninguna máquina del pool puede ejecutar la CLI del agente",
+    "run_blocked_agent_pool_no_local_directory_machine": "No disparado: ninguna máquina del pool tiene el directorio local de este proyecto",
     "run_blocked_runtime_access_denied": "No disparado: no se puede acceder al runtime privado de este agente. Haz que el runtime sea público o vincula el agente a un runtime accesible.",
     "run_blocked_target_unavailable": "No disparado: el agente no está disponible",
     "run_blocked_attribution": "No disparado: no hay ningún miembro activo disponible para ejecutar esta automatización.",

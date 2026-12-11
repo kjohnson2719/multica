@@ -38,6 +38,8 @@
     "send_failed_toast": "发送消息失败",
     "send_blocked_toast": "消息未发送——你已没有该智能体的使用权限",
     "runtime_required_toast": "消息未发送——请先为该智能体绑定运行时",
+    "pool_no_machine_toast": "消息未发送——资源池中没有机器能运行该智能体的 CLI",
+    "pool_no_local_directory_toast": "消息未发送——资源池中没有机器拥有该项目的本地目录",
     "runtime_access_denied_toast": "无法访问该智能体的私有运行时。请将该运行时设为公开，或将智能体绑定到可用的运行时。",
     "attachment_bind_failed_toast": "消息已发送，但文件未能附加。请稍后重试。",
     "add_tooltip": "添加",

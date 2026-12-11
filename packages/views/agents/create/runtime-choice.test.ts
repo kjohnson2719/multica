@@ -8,6 +8,7 @@ import {
   filterDevice,
   harnessOption,
   previewOptions,
+  seedRuntimeSelection,
   shortVersion,
 } from "./runtime-choice";
 
@@ -144,5 +145,48 @@ describe("harness helpers", () => {
     };
     expect(filterDevice(device, "harness 2")?.harnesses).toHaveLength(1);
     expect(filterDevice(device, "nothing-like-this")).toBeNull();
+  });
+});
+
+// Step 1 preselects what `?pool=` or `?runtime=` names once it can resolve
+// it. Feature flags arrive with the app config, after the first render on a
+// cold load, so a pool link must wait for them instead of being dropped.
+describe("seedRuntimeSelection", () => {
+  const base = {
+    poolParam: null as string | null,
+    runtimeParam: null as string | null,
+    poolsEnabled: false,
+    flagsSettled: true,
+    poolProviders: ["claude", "codex"],
+    qoderRuntimeId: null as string | null,
+    hasRuntime: (id: string) => id === "rt-1",
+  };
+
+  it("waits on a pool link until the flags are known, then seeds the pool", () => {
+    const pending = { ...base, poolParam: "claude", flagsSettled: false };
+    expect(seedRuntimeSelection(pending)).toBe("wait");
+    // Flags load with the pools flag on: the link survives.
+    expect(
+      seedRuntimeSelection({ ...pending, flagsSettled: true, poolsEnabled: true }),
+    ).toEqual({ kind: "pool", provider: "claude" });
+  });
+
+  it("drops a pool link once the flags settle off, or for an unknown CLI", () => {
+    expect(seedRuntimeSelection({ ...base, poolParam: "claude" })).toBeNull();
+    expect(
+      seedRuntimeSelection({ ...base, poolParam: "gemini", poolsEnabled: true }),
+    ).toBeNull();
+  });
+
+  it("keeps seeding runtimes and Qoder as before", () => {
+    expect(seedRuntimeSelection({ ...base, runtimeParam: "rt-1", flagsSettled: false })).toEqual({
+      kind: "runtime",
+      runtimeId: "rt-1",
+    });
+    expect(
+      seedRuntimeSelection({ ...base, runtimeParam: "qoder-rt", qoderRuntimeId: "qoder-rt" }),
+    ).toEqual({ kind: "qoder" });
+    expect(seedRuntimeSelection({ ...base, runtimeParam: "missing" })).toBeNull();
+    expect(seedRuntimeSelection(base)).toBeNull();
   });
 });

@@ -5,8 +5,11 @@ import { ChevronRight, Search } from "@multica/ui/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { agentBuilderSessionListOptions } from "@multica/core/agents";
 import { useAuthStore } from "@multica/core/auth";
+import { useConfigStore, useFeatureEnabled } from "@multica/core/config";
+import { AGENT_POOLS_V1_FLAG } from "@multica/core/feature-flags";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
+import { providerDisplayName } from "@multica/core/runtimes";
 import { qoderOptions } from "@multica/core/runtimes/qoder";
 import { runtimeKeys, runtimeListOptions } from "@multica/core/runtimes/queries";
 import { useWSEvent } from "@multica/core/realtime";
@@ -20,14 +23,20 @@ import { ConnectRemoteDialog } from "../../runtimes/components/connect-remote-di
 import { RemoteRuntimeDialog } from "../../runtimes/components/remote-runtime-dialog";
 import { QODER_RUNTIME_LOCATOR } from "../../runtimes/components/qoder-detail-page";
 import { buildRuntimeMachines } from "../../runtimes/components/runtime-machines";
+import { buildPoolToolOptions } from "../components/pool-tools";
 import { CreateFlowFooter } from "./create-agent-footer";
 import { AgentCreateShell } from "./create-shell";
-import { buildRuntimeChoiceGroups, type HarnessOption } from "./runtime-choice";
+import {
+  buildRuntimeChoiceGroups,
+  seedRuntimeSelection,
+  type HarnessOption,
+  type RuntimeSelection,
+} from "./runtime-choice";
 import { RuntimeChoiceList, qoderChoiceState } from "./runtime-choice-list";
 import { createPathWithParams } from "./squad-param";
 import { UnfinishedDraftsBanner } from "./unfinished-drafts";
 
-type Selection = { kind: "runtime"; runtimeId: string } | { kind: "qoder" } | null;
+type Selection = RuntimeSelection;
 
 /** How often a starting Qoder runtime is re-fetched while this screen shows it. */
 const QODER_REGISTER_POLL_MS = 3_000;
@@ -61,6 +70,12 @@ export function ChooseRuntimePage({
   const backOrReplace = useBackOrReplace();
   const squadId = navigation.searchParams.get("squad");
   const runtimeParam = navigation.searchParams.get("runtime");
+  const poolsEnabled = useFeatureEnabled(AGENT_POOLS_V1_FLAG, false);
+  // Flags arrive with the app config; until then a `?pool=` link waits.
+  const flagsSettled = useConfigStore(
+    (state) => state.configStatus === "ready" || state.configStatus === "error",
+  );
+  const poolParam = navigation.searchParams.get("pool");
   const currentUserId = useAuthStore((state) => state.user?.id ?? null);
 
   const { data: runtimes = [], isLoading: runtimesLoading } = useQuery(
@@ -84,6 +99,11 @@ export function ChooseRuntimePage({
     });
     return buildRuntimeChoiceGroups(machines, currentUserId);
   }, [runtimes, localDaemonId, localMachineName, currentUserId, hasLocalMachine]);
+
+  const poolTools = useMemo(
+    () => (poolsEnabled ? buildPoolToolOptions(runtimes, currentUserId) : []),
+    [poolsEnabled, runtimes, currentUserId],
+  );
 
   const member = members.find((m) => m.user_id === currentUserId);
   const canManage = member?.role === "owner" || member?.role === "admin";
@@ -122,13 +142,28 @@ export function ChooseRuntimePage({
   const seeded = useRef(false);
   useEffect(() => {
     if (seeded.current || runtimesLoading) return;
+    const seed = seedRuntimeSelection({
+      poolParam,
+      runtimeParam,
+      poolsEnabled,
+      flagsSettled,
+      poolProviders: poolTools.map((tool) => tool.provider),
+      qoderRuntimeId: qoderRuntime?.id ?? null,
+      hasRuntime: (id) => options.has(id),
+    });
+    if (seed === "wait") return;
     seeded.current = true;
-    if (!runtimeParam) return;
-    if (qoderRuntime?.id === runtimeParam) setSelection({ kind: "qoder" });
-    else if (options.has(runtimeParam)) {
-      setSelection({ kind: "runtime", runtimeId: runtimeParam });
-    }
-  }, [runtimeParam, runtimesLoading, options, qoderRuntime]);
+    if (seed) setSelection(seed);
+  }, [
+    runtimeParam,
+    poolParam,
+    poolsEnabled,
+    flagsSettled,
+    poolTools,
+    runtimesLoading,
+    options,
+    qoderRuntime,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -173,11 +208,21 @@ export function ChooseRuntimePage({
         ? selected.option.runtime.id
         : null;
 
+  const poolProvider = selection?.kind === "pool" ? selection.provider : null;
+
   const goNext = (runtimeId: string) =>
     navigation.push(
       createPathWithParams(paths.newAgentManual(), {
         squad: squadId,
         runtime: runtimeId,
+      }),
+    );
+
+  const goNextPool = (provider: string) =>
+    navigation.push(
+      createPathWithParams(paths.newAgentManual(), {
+        squad: squadId,
+        pool: provider,
       }),
     );
 
@@ -189,6 +234,10 @@ export function ChooseRuntimePage({
   const summary =
     selection?.kind === "qoder"
       ? "Qoder Cloud Agents"
+      : selection?.kind === "pool"
+        ? t(($) => $.pickers.pool_trigger, {
+            tool: providerDisplayName(selection.provider),
+          })
       : selected
         ? `${selected.option.label} · ${selected.where}`
         : null;
@@ -270,6 +319,15 @@ export function ChooseRuntimePage({
                 navigation.push(paths.runtimeDetail(QODER_RUNTIME_LOCATOR))
               }
               onAddRemote={() => setShowConnectRemote(true)}
+              pool={poolTools}
+              poolProvider={poolProvider}
+              onSelectPool={(provider) =>
+                setSelection((current) =>
+                  current?.kind === "pool" && current.provider === provider
+                    ? null
+                    : { kind: "pool", provider },
+                )
+              }
             />
           </div>
         </div>
@@ -288,7 +346,13 @@ export function ChooseRuntimePage({
         <Button variant="ghost" onClick={() => backOrReplace(paths.agents())}>
           {t(($) => $.creation_studio.runtime_step.cancel)}
         </Button>
-        <Button disabled={!nextRuntimeId} onClick={() => nextRuntimeId && goNext(nextRuntimeId)}>
+        <Button
+          disabled={!nextRuntimeId && !poolProvider}
+          onClick={() => {
+            if (poolProvider) goNextPool(poolProvider);
+            else if (nextRuntimeId) goNext(nextRuntimeId);
+          }}
+        >
           {t(($) => $.creation_studio.runtime_step.next)}
           <ChevronRight aria-hidden="true" className="size-3.5" />
         </Button>

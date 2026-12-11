@@ -79,6 +79,10 @@ export function AgentPropertiesPanel({
   );
   const {
     qoderRuntime,
+    pooled,
+    pool,
+    provider,
+    modelRuntimeId,
     canDiscoverRuntimeModels,
     runtimeOptions,
     changeModel,
@@ -126,27 +130,42 @@ export function AgentPropertiesPanel({
 
         <ObjectProperty label={t(($) => $.inspector.prop_runtime)}>
           <RuntimePicker
-            value={agent.runtime_id}
+            value={pooled ? "" : agent.runtime_id}
             runtimes={runtimeOptions}
             members={members}
             currentUserId={currentUserId}
             canEdit={canEdit && !qoderRuntime}
+            pool={pool}
             onChange={changeRuntime}
           />
         </ObjectProperty>
 
         <ObjectProperty label={tr(($) => $.page.columns.harness)}>
           <Value>
-            {runtime ? (
+            {provider ? (
               <>
-                <ProviderLogo provider={runtime.provider} className="size-3.5 shrink-0" />
-                <span className="truncate">{providerDisplayName(runtime.provider)}</span>
+                <ProviderLogo provider={provider} className="size-3.5 shrink-0" />
+                <span className="truncate">{providerDisplayName(provider)}</span>
               </>
             ) : (
               <span className="text-muted-foreground">—</span>
             )}
           </Value>
         </ObjectProperty>
+
+        {/* Pooled: how many machines could take this agent's next run for
+            the viewer, as the server counted them on the last list fetch. */}
+        {pooled ? (
+          <ObjectProperty label={t(($) => $.panel.pool_machines)}>
+            <Value>
+              <span className="truncate tabular-nums">
+                {t(($) => $.pickers.pool_machines_online, {
+                  count: agent.pool_machines_online ?? 0,
+                })}
+              </span>
+            </Value>
+          </ObjectProperty>
+        ) : null}
 
         {/* A Qoder agent's model lives on its agent in Qoder Cloud Agents; the
             bound agent id is what identifies it here. */}
@@ -162,7 +181,7 @@ export function AgentPropertiesPanel({
           <>
             <ObjectProperty label={t(($) => $.inspector.prop_model)}>
               <ModelPicker
-                runtimeId={agent.runtime_id}
+                runtimeId={modelRuntimeId}
                 runtimeOnline={canDiscoverRuntimeModels}
                 value={agent.model ?? ""}
                 canEdit={canEdit}
@@ -170,9 +189,9 @@ export function AgentPropertiesPanel({
               />
             </ObjectProperty>
             <ThinkingPropRow
-              runtimeId={agent.runtime_id}
+              runtimeId={modelRuntimeId}
               runtimeOnline={canDiscoverRuntimeModels}
-              provider={runtime?.provider ?? ""}
+              provider={provider}
               model={agent.model ?? ""}
               value={agent.thinking_level ?? ""}
               canEdit={canEdit}

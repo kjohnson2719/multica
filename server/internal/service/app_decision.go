@@ -29,7 +29,7 @@ func (s *TaskService) EnqueueAppDecisionRun(ctx context.Context, issueID, agentI
 	if agent.ArchivedAt.Valid {
 		return ErrChatTaskAgentArchived
 	}
-	if !agent.RuntimeID.Valid {
+	if !AgentHasExecutionTarget(agent) {
 		return ErrChatTaskAgentNoRuntime
 	}
 	if err := s.guardRunProjectAccess(ctx, issue, agent, actorID, actorID); err != nil {
@@ -54,21 +54,28 @@ func (s *TaskService) EnqueueAppDecisionRun(ctx context.Context, issueID, agentI
 	if err != nil {
 		return err
 	}
-	task, err := s.Queries.CreateWakeupTask(ctx, db.CreateWakeupTaskParams{
-		ID:                   dbid.NewV7(),
-		AgentID:              agent.ID,
-		RuntimeID:            agent.RuntimeID,
-		IssueID:              issue.ID,
-		Priority:             priorityToInt(issue.Priority),
-		TriggerSummary:       pgtype.Text{String: "App request decided", Valid: true},
-		HandoffNote:          pgtype.Text{String: note, Valid: true},
-		OriginatorUserID:     actorID,
-		AccountableUserID:    actorID,
-		OriginatorSource:     pgtype.Text{String: string(attribution.SourceDirectHuman), Valid: true},
-		TriggerEvidenceKind:  pgtype.Text{String: "app_action_request", Valid: true},
-		TriggerEvidenceRefID: requestID,
-		RuntimeMcpOverlay:    overlay.Overlay,
-		RuntimeConnectedApps: overlay.ConnectedApps,
+	var task db.AgentTaskQueue
+	err = s.runEnqueueTx(ctx, agent, func(q *db.Queries) error {
+		var err error
+		task, err = s.insertPlacedTask(ctx, q, agent, PlacementScope{IssueID: issue.ID, OriginatorUserID: PoolOriginator(attribution.DirectHumanRun(actorID, "", pgtype.UUID{}))}, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+			return q.CreateWakeupTask(ctx, db.CreateWakeupTaskParams{
+				ID:                   dbid.NewV7(),
+				AgentID:              agent.ID,
+				RuntimeID:            runtimeID,
+				IssueID:              issue.ID,
+				Priority:             priorityToInt(issue.Priority),
+				TriggerSummary:       pgtype.Text{String: "App request decided", Valid: true},
+				HandoffNote:          pgtype.Text{String: note, Valid: true},
+				OriginatorUserID:     actorID,
+				AccountableUserID:    actorID,
+				OriginatorSource:     pgtype.Text{String: string(attribution.SourceDirectHuman), Valid: true},
+				TriggerEvidenceKind:  pgtype.Text{String: "app_action_request", Valid: true},
+				TriggerEvidenceRefID: requestID,
+				RuntimeMcpOverlay:    overlay.Overlay,
+				RuntimeConnectedApps: overlay.ConnectedApps,
+			})
+		})
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("create decision run: %w", err)

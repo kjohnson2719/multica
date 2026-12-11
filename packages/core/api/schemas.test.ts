@@ -2727,3 +2727,21 @@ describe("Issue requester compatibility", () => {
     expect(IssueSchema.parse({ ...baseIssue, requester_id: 42 }).requester_id).toBeUndefined();
   });
 });
+
+describe("AgentTaskSchema placement", () => {
+  it("keeps a well-formed placement", () => {
+    const parsed = AgentTaskSchema.parse({
+      id: "t",
+      placement: { rule: "team", moved_from: "r1", move_reason: "busy", placed_at: "2026-01-01T00:00:00Z" },
+    });
+    expect(parsed.placement).toMatchObject({ rule: "team", moved_from: "r1", move_reason: "busy" });
+  });
+  it("defaults a missing placement to null", () => {
+    expect(AgentTaskSchema.parse({ id: "t" }).placement).toBeNull();
+  });
+  it.each(["team", 5, []])("degrades malformed placement %j to null", (placement) => {
+    const parsed = AgentTaskSchema.parse({ id: "t", placement });
+    expect(parsed.id).toBe("t");
+    expect(parsed.placement).toBeNull();
+  });
+});

@@ -101,6 +101,10 @@ type TaskService struct {
 	analyticsContextMu    sync.Mutex
 	analyticsContextCache map[string]analytics.TaskContext
 	analyticsContextOrder []string
+
+	// poolRebalance is the rebalancer's keyset cursor (pool_rebalance.go).
+	// The zero value starts at the beginning of the queue.
+	poolRebalance poolRebalanceCursor
 }
 
 type SourceContextObjectStore interface {
@@ -1277,7 +1281,13 @@ func (s *TaskService) EnqueueTaskForIssue(ctx context.Context, issue db.Issue, t
 // crash-safe fallback; the channel router promotes the task as soon as the
 // detached attachment transaction settles.
 func (s *TaskService) EnqueueDeferredChannelIssueTask(ctx context.Context, issue db.Issue, fireAt time.Time) (db.AgentTaskQueue, error) {
-	task, err := s.enqueueIssueTask(ctx, issue, pgtype.UUID{}, false, "", pgtype.UUID{}, pgtype.UUID{}, pgtype.Timestamptz{Time: fireAt, Valid: true}, OriginDerived)
+	return s.EnqueueDeferredChannelIssueTaskByActor(ctx, issue, fireAt, pgtype.UUID{})
+}
+
+// EnqueueDeferredChannelIssueTaskByActor is EnqueueDeferredChannelIssueTask for
+// a create by actorUserID, the member who becomes the run's direct human.
+func (s *TaskService) EnqueueDeferredChannelIssueTaskByActor(ctx context.Context, issue db.Issue, fireAt time.Time, actorUserID pgtype.UUID) (db.AgentTaskQueue, error) {
+	task, err := s.enqueueIssueTask(ctx, issue, pgtype.UUID{}, false, "", actorUserID, pgtype.UUID{}, pgtype.Timestamptz{Time: fireAt, Valid: true}, OriginDerived)
 	if err != nil {
 		return db.AgentTaskQueue{}, err
 	}
@@ -1293,9 +1303,9 @@ func (s *TaskService) EnqueueDeferredChannelIssueTask(ctx context.Context, issue
 // intentionally absent from the transaction-scoped service: the task cannot be
 // claimed while deferred, so the optional external overlay is hydrated after
 // commit without holding database locks across a network call.
-func (s *TaskService) createDeferredChannelIssueTaskWithQueries(ctx context.Context, q *db.Queries, issue db.Issue, fireAt time.Time) (db.AgentTaskQueue, error) {
+func (s *TaskService) createDeferredChannelIssueTaskWithQueries(ctx context.Context, q *db.Queries, issue db.Issue, fireAt time.Time, actorUserID pgtype.UUID) (db.AgentTaskQueue, error) {
 	txService := &TaskService{Queries: q}
-	return txService.enqueueIssueTask(ctx, issue, pgtype.UUID{}, false, "", pgtype.UUID{}, pgtype.UUID{}, pgtype.Timestamptz{Time: fireAt, Valid: true}, OriginDerived)
+	return txService.enqueueIssueTask(ctx, issue, pgtype.UUID{}, false, "", actorUserID, pgtype.UUID{}, pgtype.Timestamptz{Time: fireAt, Valid: true}, OriginDerived)
 }
 
 // hydrateDeferredChannelIssueTaskOverlay fills the optional Composio overlay
@@ -1416,7 +1426,7 @@ func (s *TaskService) enqueueIssueTaskWithCommentPlan(ctx context.Context, issue
 		slog.Debug("task enqueue skipped: agent is archived", "issue_id", util.UUIDToString(issue.ID), "agent_id", util.UUIDToString(agent.ID))
 		return db.AgentTaskQueue{}, fmt.Errorf("agent is archived")
 	}
-	if !agent.RuntimeID.Valid {
+	if !AgentHasExecutionTarget(agent) {
 		slog.Error("task enqueue failed", "issue_id", util.UUIDToString(issue.ID), "error", "agent has no runtime")
 		return db.AgentTaskQueue{}, fmt.Errorf("agent has no runtime")
 	}
@@ -1471,36 +1481,40 @@ func (s *TaskService) enqueueIssueTaskWithCommentPlan(ctx context.Context, issue
 		// from a later request against a new HEAD (TEN-356).
 		HeadSha: headShaText(s.ResolveIssueReviewSHA(ctx, issue.ID)),
 	}
-	task, err := s.createIssueTaskWithBlockerRelease(ctx, origin, func(q *db.Queries) (db.AgentTaskQueue, error) {
-		if fireAt.Valid {
-			return q.CreateDeferredChannelIssueTask(ctx, db.CreateDeferredChannelIssueTaskParams{
-				ID:                   dbid.NewV7(),
-				AgentID:              createParams.AgentID,
-				RuntimeID:            createParams.RuntimeID,
-				IssueID:              createParams.IssueID,
-				Priority:             createParams.Priority,
-				TriggerCommentID:     createParams.TriggerCommentID,
-				CoalescedCommentIds:  createParams.CoalescedCommentIds,
-				TriggerSummary:       createParams.TriggerSummary,
-				ForceFreshSession:    createParams.ForceFreshSession,
-				IsLeaderTask:         createParams.IsLeaderTask,
-				HandoffNote:          createParams.HandoffNote,
-				SquadID:              createParams.SquadID,
-				HeadSha:              createParams.HeadSha,
-				OriginatorUserID:     createParams.OriginatorUserID,
-				AccountableUserID:    createParams.AccountableUserID,
-				RuntimeMcpOverlay:    createParams.RuntimeMcpOverlay,
-				RuntimeConnectedApps: createParams.RuntimeConnectedApps,
-				OriginatorSource:     createParams.OriginatorSource,
-				DelegatedFromTaskID:  createParams.DelegatedFromTaskID,
-				RuleVersionID:        createParams.RuleVersionID,
-				RerunOfTaskID:        createParams.RerunOfTaskID,
-				TriggerEvidenceKind:  createParams.TriggerEvidenceKind,
-				TriggerEvidenceRefID: createParams.TriggerEvidenceRefID,
-				FireAt:               fireAt,
-			})
-		}
-		return q.CreateAgentTask(ctx, createParams)
+	scope := PlacementScope{IssueID: issue.ID, OriginatorUserID: PoolOriginator(attr), FreshSession: forceFreshSession || freshRerun}
+	task, err := s.createIssueTaskWithBlockerRelease(ctx, origin, agent, func(q *db.Queries) (db.AgentTaskQueue, error) {
+		return s.insertPlacedTask(ctx, q, agent, scope, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+			createParams.RuntimeID = runtimeID
+			if fireAt.Valid {
+				return q.CreateDeferredChannelIssueTask(ctx, db.CreateDeferredChannelIssueTaskParams{
+					ID:                   dbid.NewV7(),
+					AgentID:              createParams.AgentID,
+					RuntimeID:            createParams.RuntimeID,
+					IssueID:              createParams.IssueID,
+					Priority:             createParams.Priority,
+					TriggerCommentID:     createParams.TriggerCommentID,
+					CoalescedCommentIds:  createParams.CoalescedCommentIds,
+					TriggerSummary:       createParams.TriggerSummary,
+					ForceFreshSession:    createParams.ForceFreshSession,
+					IsLeaderTask:         createParams.IsLeaderTask,
+					HandoffNote:          createParams.HandoffNote,
+					SquadID:              createParams.SquadID,
+					HeadSha:              createParams.HeadSha,
+					OriginatorUserID:     createParams.OriginatorUserID,
+					AccountableUserID:    createParams.AccountableUserID,
+					RuntimeMcpOverlay:    createParams.RuntimeMcpOverlay,
+					RuntimeConnectedApps: createParams.RuntimeConnectedApps,
+					OriginatorSource:     createParams.OriginatorSource,
+					DelegatedFromTaskID:  createParams.DelegatedFromTaskID,
+					RuleVersionID:        createParams.RuleVersionID,
+					RerunOfTaskID:        createParams.RerunOfTaskID,
+					TriggerEvidenceKind:  createParams.TriggerEvidenceKind,
+					TriggerEvidenceRefID: createParams.TriggerEvidenceRefID,
+					FireAt:               fireAt,
+				})
+			}
+			return q.CreateAgentTask(ctx, createParams)
+		})
 	})
 	if err != nil {
 		// A concurrent enqueue for the same (issue, agent) won the race and the
@@ -1598,7 +1612,7 @@ func (s *TaskService) enqueueMentionTaskWithCommentPlan(ctx context.Context, iss
 		slog.Debug("mention task enqueue skipped: agent is archived", "issue_id", util.UUIDToString(issue.ID), "agent_id", util.UUIDToString(agentID))
 		return db.AgentTaskQueue{}, fmt.Errorf("agent is archived")
 	}
-	if !agent.RuntimeID.Valid {
+	if !AgentHasExecutionTarget(agent) {
 		slog.Error("mention task enqueue failed: agent has no runtime", "issue_id", util.UUIDToString(issue.ID), "agent_id", util.UUIDToString(agentID))
 		return db.AgentTaskQueue{}, fmt.Errorf("agent has no runtime")
 	}
@@ -1654,12 +1668,16 @@ func (s *TaskService) enqueueMentionTaskWithCommentPlan(ctx context.Context, iss
 		// from a later request against a new HEAD (TEN-356).
 		HeadSha: headShaText(s.ResolveIssueReviewSHA(ctx, issue.ID)),
 	}
+	scope := PlacementScope{IssueID: issue.ID, OriginatorUserID: PoolOriginator(attr), FreshSession: forceFreshSession || freshRerun}
 	var task db.AgentTaskQueue
 	if workflowHandoff {
-		task, err = s.createWorkflowSquadHandoffTask(ctx, issue, params)
+		task, err = s.createWorkflowSquadHandoffTask(ctx, issue, agent, scope, params)
 	} else {
-		task, err = s.createIssueTaskWithBlockerRelease(ctx, origin, func(q *db.Queries) (db.AgentTaskQueue, error) {
-			return q.CreateAgentTask(ctx, params)
+		task, err = s.createIssueTaskWithBlockerRelease(ctx, origin, agent, func(q *db.Queries) (db.AgentTaskQueue, error) {
+			return s.insertPlacedTask(ctx, q, agent, scope, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+				params.RuntimeID = runtimeID
+				return q.CreateAgentTask(ctx, params)
+			})
 		})
 	}
 	if err != nil {
@@ -1757,14 +1775,26 @@ const QuickCreateContextType = "quick_create"
 // open the modal from "Add sub issue"). The handler is responsible for
 // validating it belongs to the same workspace before passing it in.
 func (s *TaskService) EnqueueQuickCreateTask(ctx context.Context, workspaceID, requesterID pgtype.UUID, agentID, squadID pgtype.UUID, prompt, priority, dueDate string, projectID, parentIssueID pgtype.UUID, attachmentIDs []pgtype.UUID) (db.AgentTaskQueue, error) {
-	return s.enqueueQuickCreateTask(ctx, workspaceID, requesterID, agentID, squadID, prompt, priority, dueDate, projectID, parentIssueID, attachmentIDs, nil)
+	return s.enqueueQuickCreateTask(ctx, workspaceID, requesterID, agentID, squadID, prompt, priority, dueDate, projectID, parentIssueID, attachmentIDs, nil, nil)
 }
 
-func (s *TaskService) EnqueueQuickCreateTaskWithSourceContext(ctx context.Context, workspaceID, requesterID pgtype.UUID, agentID, squadID pgtype.UUID, prompt, priority, dueDate string, projectID, parentIssueID pgtype.UUID, attachmentIDs []pgtype.UUID, capture SourceContextCapture) (db.AgentTaskQueue, error) {
-	return s.enqueueQuickCreateTask(ctx, workspaceID, requesterID, agentID, squadID, prompt, priority, dueDate, projectID, parentIssueID, attachmentIDs, &capture)
+// EnqueueQuickCreateTaskChecked is EnqueueQuickCreateTask with checks that vet
+// the runtime a pooled agent's task is placed on before the task is written;
+// a check's error aborts the enqueue and is returned. A bound agent's runtime
+// is known up front, so its caller checks it before enqueueing and checks are
+// not run for it.
+func (s *TaskService) EnqueueQuickCreateTaskChecked(ctx context.Context, workspaceID, requesterID pgtype.UUID, agentID, squadID pgtype.UUID, prompt, priority, dueDate string, projectID, parentIssueID pgtype.UUID, attachmentIDs []pgtype.UUID, checks ...QuickCreateRuntimeCheck) (db.AgentTaskQueue, error) {
+	return s.enqueueQuickCreateTask(ctx, workspaceID, requesterID, agentID, squadID, prompt, priority, dueDate, projectID, parentIssueID, attachmentIDs, nil, checks)
 }
 
-func (s *TaskService) enqueueQuickCreateTask(ctx context.Context, workspaceID, requesterID pgtype.UUID, agentID, squadID pgtype.UUID, prompt, priority, dueDate string, projectID, parentIssueID pgtype.UUID, attachmentIDs []pgtype.UUID, capture *SourceContextCapture) (db.AgentTaskQueue, error) {
+func (s *TaskService) EnqueueQuickCreateTaskWithSourceContext(ctx context.Context, workspaceID, requesterID pgtype.UUID, agentID, squadID pgtype.UUID, prompt, priority, dueDate string, projectID, parentIssueID pgtype.UUID, attachmentIDs []pgtype.UUID, capture SourceContextCapture, checks ...QuickCreateRuntimeCheck) (db.AgentTaskQueue, error) {
+	return s.enqueueQuickCreateTask(ctx, workspaceID, requesterID, agentID, squadID, prompt, priority, dueDate, projectID, parentIssueID, attachmentIDs, &capture, checks)
+}
+
+// QuickCreateRuntimeCheck vets the runtime a pooled quick-create was placed on.
+type QuickCreateRuntimeCheck func(ctx context.Context, runtimeID pgtype.UUID) error
+
+func (s *TaskService) enqueueQuickCreateTask(ctx context.Context, workspaceID, requesterID pgtype.UUID, agentID, squadID pgtype.UUID, prompt, priority, dueDate string, projectID, parentIssueID pgtype.UUID, attachmentIDs []pgtype.UUID, capture *SourceContextCapture, checks []QuickCreateRuntimeCheck) (db.AgentTaskQueue, error) {
 	agent, err := s.Queries.GetAgent(ctx, agentID)
 	if err != nil {
 		return db.AgentTaskQueue{}, fmt.Errorf("load agent: %w", err)
@@ -1772,7 +1802,7 @@ func (s *TaskService) enqueueQuickCreateTask(ctx context.Context, workspaceID, r
 	if agent.ArchivedAt.Valid {
 		return db.AgentTaskQueue{}, fmt.Errorf("agent is archived")
 	}
-	if !agent.RuntimeID.Valid {
+	if !AgentHasExecutionTarget(agent) {
 		return db.AgentTaskQueue{}, fmt.Errorf("agent has no runtime")
 	}
 
@@ -1850,9 +1880,29 @@ func (s *TaskService) enqueueQuickCreateTask(ctx context.Context, workspaceID, r
 		TriggerEvidenceKind:  attrEvidenceKind,
 		TriggerEvidenceRefID: attrEvidenceRef,
 	}
+	// Quick-create has no conversation to return to: placement only sees the
+	// requester's own machine and the team servers.
+	scope := PlacementScope{OriginatorUserID: PoolOriginator(attr)}
+	insert := func(q *db.Queries) func(pgtype.UUID) (db.AgentTaskQueue, error) {
+		return func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+			if agent.PlacementMode == "pooled" {
+				for _, check := range checks {
+					if err := check(ctx, runtimeID); err != nil {
+						return db.AgentTaskQueue{}, err
+					}
+				}
+			}
+			createParams.RuntimeID = runtimeID
+			return q.CreateQuickCreateTask(ctx, createParams)
+		}
+	}
 	var task db.AgentTaskQueue
 	if capture == nil {
-		task, err = s.Queries.CreateQuickCreateTask(ctx, createParams)
+		err = s.runEnqueueTx(ctx, agent, func(q *db.Queries) error {
+			var err error
+			task, err = s.insertPlacedTask(ctx, q, agent, scope, insert(q))
+			return err
+		})
 	} else {
 		tx, beginErr := s.TxStarter.Begin(ctx)
 		if beginErr != nil {
@@ -1882,7 +1932,7 @@ func (s *TaskService) enqueueQuickCreateTask(ctx context.Context, workspaceID, r
 			}
 		}
 		if err == nil {
-			task, err = qtx.CreateQuickCreateTask(ctx, createParams)
+			task, err = s.insertPlacedTask(ctx, qtx, agent, scope, insert(qtx))
 		}
 		if err == nil {
 			_, err = PersistSourceContext(ctx, qtx, *capture, pgtype.UUID{}, task.ID)
@@ -1939,7 +1989,7 @@ func (s *TaskService) RetrySourceContextQuickCreate(ctx context.Context, workspa
 		return nil, ErrSourceContextRetryUnavailable
 	}
 	agent, err := s.Queries.GetAgent(ctx, parent.AgentID)
-	if err != nil || agent.ArchivedAt.Valid || !agent.RuntimeID.Valid {
+	if err != nil || agent.ArchivedAt.Valid || !AgentHasExecutionTarget(agent) {
 		return nil, ErrSourceContextRetryUnavailable
 	}
 	if canInvoke != nil && !canInvoke(agent) {
@@ -1965,12 +2015,22 @@ func (s *TaskService) RetrySourceContextQuickCreate(ctx context.Context, workspa
 	if _, err := qtx.LockAgentForTaskEnqueue(ctx, parent.AgentID); err != nil {
 		return nil, fmt.Errorf("lock source context retry agent: %w", err)
 	}
-	child, err := qtx.CreateManualQuickCreateRetryTask(ctx, db.CreateManualQuickCreateRetryTaskParams{
-		ActorUserID:          requesterID,
-		RuntimeMcpOverlay:    overlay.Overlay,
-		RuntimeConnectedApps: overlay.ConnectedApps,
-		NewTaskID:            dbid.NewV7(),
-		SourceTaskID:         sourceTaskID,
+	// A manual retry is a fresh direct_human run by the requester, so it is
+	// placed as one.
+	scope := PlacementScope{OriginatorUserID: PoolOriginator(attribution.DirectHumanRun(requesterID, "", pgtype.UUID{})), FreshSession: true}
+	child, err := s.insertPlacedTask(ctx, qtx, agent, scope, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+		if agent.PlacementMode != "pooled" {
+			// The query keeps resolving a bound agent's runtime itself.
+			runtimeID = pgtype.UUID{}
+		}
+		return qtx.CreateManualQuickCreateRetryTask(ctx, db.CreateManualQuickCreateRetryTaskParams{
+			ActorUserID:          requesterID,
+			RuntimeMcpOverlay:    overlay.Overlay,
+			RuntimeConnectedApps: overlay.ConnectedApps,
+			NewTaskID:            dbid.NewV7(),
+			SourceTaskID:         sourceTaskID,
+			RuntimeID:            runtimeID,
+		})
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create source context manual retry: %w", err)
@@ -2041,6 +2101,7 @@ type PreparedChatTaskEnqueue struct {
 	attrSource       pgtype.Text
 	attrEvidenceKind pgtype.Text
 	runtimeOverlay   runtimeMCPOverlayData
+	poolOriginator   pgtype.UUID
 }
 
 // MemberMayInvokeAgent reports whether userID may trigger runs for agentID.
@@ -2081,7 +2142,7 @@ func (s *TaskService) PrepareChatTaskEnqueue(
 	if agent.ArchivedAt.Valid {
 		return PreparedChatTaskEnqueue{}, ErrChatTaskAgentArchived
 	}
-	if !agent.RuntimeID.Valid {
+	if !AgentHasExecutionTarget(agent) {
 		return PreparedChatTaskEnqueue{}, ErrChatTaskAgentNoRuntime
 	}
 
@@ -2103,6 +2164,7 @@ func (s *TaskService) PrepareChatTaskEnqueue(
 		accountableUser: attr.AccountableUserID,
 		attrSource:      attrSource, attrEvidenceKind: attrEvidenceKind,
 		runtimeOverlay: runtimeOverlay,
+		poolOriginator: PoolOriginator(attr),
 	}, nil
 }
 
@@ -2226,7 +2288,7 @@ func (s *TaskService) enqueueChatTaskTx(
 	if agent.ArchivedAt.Valid {
 		return db.AgentTaskQueue{}, ErrChatTaskAgentArchived
 	}
-	if !agent.RuntimeID.Valid {
+	if !AgentHasExecutionTarget(agent) {
 		return db.AgentTaskQueue{}, ErrChatTaskAgentNoRuntime
 	}
 
@@ -2283,25 +2345,28 @@ func (s *TaskService) enqueueChatTaskTx(
 		mediaPendingUntil = pgtype.Timestamptz{}
 	}
 
-	task, err := qtx.CreateChatTask(ctx, db.CreateChatTaskParams{
-		ID:                   dbid.NewV7(),
-		AgentID:              chatSession.AgentID,
-		RuntimeID:            agent.RuntimeID,
-		Priority:             2,
-		ChatSessionID:        chatSession.ID,
-		InitiatorUserID:      initiatorUserID,
-		FireAt:               mediaPendingUntil,
-		OriginatorUserID:     initiatorUserID,
-		AccountableUserID:    prepared.accountableUser,
-		ForceFreshSession:    pgtype.Bool{Bool: forceFreshSession, Valid: true},
-		RuntimeMcpOverlay:    prepared.runtimeOverlay.Overlay,
-		RuntimeConnectedApps: prepared.runtimeOverlay.ConnectedApps,
-		OriginatorSource:     prepared.attrSource,
-		TriggerEvidenceKind:  prepared.attrEvidenceKind,
-		TriggerEvidenceRefID: chatSession.ID,
-		ChannelContextRevision: pgtype.Int8{
-			Int64: contextRevision, Valid: contextRevision > 0,
-		},
+	scope := PlacementScope{ChatSessionID: chatSession.ID, OriginatorUserID: prepared.poolOriginator, FreshSession: forceFreshSession}
+	task, err := s.insertPlacedTask(ctx, qtx, agent, scope, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+		return qtx.CreateChatTask(ctx, db.CreateChatTaskParams{
+			ID:                   dbid.NewV7(),
+			AgentID:              chatSession.AgentID,
+			RuntimeID:            runtimeID,
+			Priority:             2,
+			ChatSessionID:        chatSession.ID,
+			InitiatorUserID:      initiatorUserID,
+			FireAt:               mediaPendingUntil,
+			OriginatorUserID:     initiatorUserID,
+			AccountableUserID:    prepared.accountableUser,
+			ForceFreshSession:    pgtype.Bool{Bool: forceFreshSession, Valid: true},
+			RuntimeMcpOverlay:    prepared.runtimeOverlay.Overlay,
+			RuntimeConnectedApps: prepared.runtimeOverlay.ConnectedApps,
+			OriginatorSource:     prepared.attrSource,
+			TriggerEvidenceKind:  prepared.attrEvidenceKind,
+			TriggerEvidenceRefID: chatSession.ID,
+			ChannelContextRevision: pgtype.Int8{
+				Int64: contextRevision, Valid: contextRevision > 0,
+			},
+		})
 	})
 	if err != nil {
 		return db.AgentTaskQueue{}, fmt.Errorf("create chat task: %w", err)
@@ -2618,7 +2683,7 @@ func (s *TaskService) sendDirectChatMessage(
 		if carrier.ArchivedAt.Valid {
 			return ErrChatTaskAgentArchived
 		}
-		if !carrier.RuntimeID.Valid {
+		if !AgentHasExecutionTarget(carrier) {
 			return ErrChatTaskAgentNoRuntime
 		}
 
@@ -2657,22 +2722,25 @@ func (s *TaskService) sendDirectChatMessage(
 			// this stamp keep text-only skill hints. Retries copy the task context.
 			// A string-to-string map has no fallible JSON encoders.
 			chatContext, _ := json.Marshal(map[string]string{"chat_input_actor_type": uploaderType})
-			task, err = qtx.CreateChatTask(ctx, db.CreateChatTaskParams{
-				Context:              chatContext,
-				ID:                   dbid.NewV7(),
-				AgentID:              session.AgentID,
-				RuntimeID:            carrier.RuntimeID,
-				Priority:             2, // medium priority for chat; matches EnqueueChatTask
-				ChatSessionID:        session.ID,
-				InitiatorUserID:      initiatorUserID,
-				OriginatorUserID:     attr.UserID,
-				AccountableUserID:    attr.AccountableUserID,
-				ForceFreshSession:    pgtype.Bool{Bool: false, Valid: true},
-				RuntimeMcpOverlay:    overlay.Overlay,
-				RuntimeConnectedApps: overlay.ConnectedApps,
-				OriginatorSource:     attrSource,
-				TriggerEvidenceKind:  attrEvidenceKind,
-				TriggerEvidenceRefID: attrEvidenceRef,
+			scope := PlacementScope{ChatSessionID: session.ID, OriginatorUserID: PoolOriginator(attr)}
+			task, err = s.insertPlacedTask(ctx, qtx, carrier, scope, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+				return qtx.CreateChatTask(ctx, db.CreateChatTaskParams{
+					Context:              chatContext,
+					ID:                   dbid.NewV7(),
+					AgentID:              session.AgentID,
+					RuntimeID:            runtimeID,
+					Priority:             2, // medium priority for chat; matches EnqueueChatTask
+					ChatSessionID:        session.ID,
+					InitiatorUserID:      initiatorUserID,
+					OriginatorUserID:     attr.UserID,
+					AccountableUserID:    attr.AccountableUserID,
+					ForceFreshSession:    pgtype.Bool{Bool: false, Valid: true},
+					RuntimeMcpOverlay:    overlay.Overlay,
+					RuntimeConnectedApps: overlay.ConnectedApps,
+					OriginatorSource:     attrSource,
+					TriggerEvidenceKind:  attrEvidenceKind,
+					TriggerEvidenceRefID: attrEvidenceRef,
+				})
 			})
 			if err != nil {
 				return fmt.Errorf("create direct chat task: %w", err)
@@ -3932,27 +4000,67 @@ func (s *TaskService) claimTask(ctx context.Context, agentID, runtimeID pgtype.U
 			}
 			return fmt.Errorf("lock agent for task claim: %w", err)
 		}
+		pooled := agent.PlacementMode == "pooled"
 		claimRuntimeID := runtimeID
 		if !claimRuntimeID.Valid {
 			claimRuntimeID = agent.RuntimeID
 		}
-		if !claimRuntimeID.Valid {
-			outcome = "no_runtime"
-			return nil
-		}
-		// A daemon may still hold a stale candidate after the agent is rebound.
-		// Reject it before doing capacity work. ClaimAgentTask repeats the fence
-		// before its state transition; the claim handler then rechecks the freshly
-		// loaded Agent before returning any payload. Runtime mutation paths settle
-		// the remaining queued rows: teardown and revocation cancel them, and
-		// UpdateAgent re-stamps them to the new runtime.
-		if runtimeID.Valid && agent.RuntimeID != runtimeID {
-			outcome = "runtime_mismatch"
-			return nil
+		if pooled {
+			// A pooled agent has no binding to compare against: the runtime
+			// must be one the pool can use at all. Personal machines are
+			// probed with their owner as originator; ClaimAgentTask then admits
+			// only the tasks whose own pool originator is that owner.
+			eligible := false
+			if claimRuntimeID.Valid {
+				runtime, err := qtx.GetAgentRuntime(ctx, claimRuntimeID)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					outcome = claimOutcomeErrorGetAgent
+					return fmt.Errorf("load runtime for pool eligibility: %w", err)
+				}
+				if err == nil {
+					eligible, err = qtx.IsPoolRuntimeEligible(ctx, db.IsPoolRuntimeEligibleParams{
+						AgentID:          agentID,
+						RuntimeID:        claimRuntimeID,
+						OriginatorUserID: runtime.OwnerID,
+					})
+					if err != nil {
+						outcome = claimOutcomeErrorGetAgent
+						return fmt.Errorf("check pool eligibility: %w", err)
+					}
+				}
+			}
+			if !eligible {
+				outcome = claimOutcomePoolIneligible
+				return nil
+			}
+		} else {
+			if !claimRuntimeID.Valid {
+				outcome = "no_runtime"
+				return nil
+			}
+			// A daemon may still hold a stale candidate after the agent is rebound.
+			// Reject it before doing capacity work. ClaimAgentTask repeats the fence
+			// before its state transition; the claim handler then rechecks the freshly
+			// loaded Agent before returning any payload. Runtime mutation paths settle
+			// the remaining queued rows: teardown and revocation cancel them, and
+			// UpdateAgent re-stamps them to the new runtime.
+			if runtimeID.Valid && agent.RuntimeID != runtimeID {
+				outcome = "runtime_mismatch"
+				return nil
+			}
 		}
 
 		t0 = time.Now()
-		running, err := qtx.CountRunningTasks(ctx, agentID)
+		var running int64
+		if pooled {
+			// A pooled agent's cap is per machine.
+			running, err = qtx.CountAgentActiveTasksOnMachine(ctx, db.CountAgentActiveTasksOnMachineParams{
+				AgentID:   agentID,
+				RuntimeID: claimRuntimeID,
+			})
+		} else {
+			running, err = qtx.CountRunningTasks(ctx, agentID)
+		}
 		countRunningMs = time.Since(t0).Milliseconds()
 		if err != nil {
 			outcome = "error_count_running"
@@ -5802,7 +5910,12 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 		}
 		if createRetry {
 			var child db.AgentTaskQueue
+			var placement *PlacementDecision
+			var retryRuntimeID pgtype.UUID
 			_, cerr := qtx.LockAgentForTaskEnqueue(ctx, t.AgentID)
+			if cerr == nil {
+				retryRuntimeID, placement, cerr = s.placeRetryTask(ctx, qtx, t, failureReason)
+			}
 			if cerr == nil {
 				child, cerr = qtx.CreateRetryTask(ctx, db.CreateRetryTaskParams{
 					NewTaskID:            dbid.NewV7(),
@@ -5811,9 +5924,21 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 					MaxAttempts:          retryMaxAttempts,
 					RuntimeMcpOverlay:    retryOverlay.Overlay,
 					RuntimeConnectedApps: retryOverlay.ConnectedApps,
+					RuntimeID:            retryRuntimeID,
 				})
 			}
+			if cerr == nil {
+				cerr = s.RecordPlacement(ctx, qtx, child.ID, placement)
+			}
 			switch {
+			case isPlacementErr(cerr):
+				// No pool machine can take the retry. Like the no-row case
+				// below, that must not abort the parent's failure.
+				slog.Info("fail task auto-retry skipped: no pool machine",
+					"task_id", util.UUIDToString(taskID),
+					"agent_id", util.UUIDToString(t.AgentID),
+					"error", cerr,
+				)
 			case cerr == nil:
 				transferErr := transferPendingSourceContextToRetry(ctx, qtx, t, child)
 				if errors.Is(transferErr, pgx.ErrNoRows) {
@@ -6305,7 +6430,12 @@ func (s *TaskService) MaybeRetryFailedTask(ctx context.Context, parent db.AgentT
 		return nil, err
 	}
 	var child db.AgentTaskQueue
+	var placement *PlacementDecision
+	var retryRuntimeID pgtype.UUID
 	_, err = qtx.LockAgentForTaskEnqueue(ctx, parent.AgentID)
+	if err == nil {
+		retryRuntimeID, placement, err = s.placeRetryTask(ctx, qtx, parent, reason)
+	}
 	if err == nil {
 		child, err = qtx.CreateRetryTask(ctx, db.CreateRetryTaskParams{
 			NewTaskID:            dbid.NewV7(),
@@ -6314,7 +6444,11 @@ func (s *TaskService) MaybeRetryFailedTask(ctx context.Context, parent db.AgentT
 			MaxAttempts:          pgtype.Int4{Int32: retryAttemptCeiling(reason, parent.MaxAttempts), Valid: true},
 			RuntimeMcpOverlay:    runtimeMCPOverlay.Overlay,
 			RuntimeConnectedApps: runtimeMCPOverlay.ConnectedApps,
+			RuntimeID:            retryRuntimeID,
 		})
+	}
+	if err == nil {
+		err = s.RecordPlacement(ctx, qtx, child.ID, placement)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Workspace torn down, or the pending slot was taken between the check
@@ -7158,7 +7292,7 @@ func loadDelegatedFailureRecoveryTarget(ctx context.Context, q *db.Queries, fail
 		}
 		return nil, fmt.Errorf("load source agent: %w", err)
 	}
-	if agent.ArchivedAt.Valid || !agent.RuntimeID.Valid || agent.WorkspaceID != issue.WorkspaceID || agent.ID == failed.AgentID {
+	if agent.ArchivedAt.Valid || !AgentHasExecutionTarget(agent) || agent.WorkspaceID != issue.WorkspaceID || agent.ID == failed.AgentID {
 		return nil, nil
 	}
 	return &delegatedFailureRecoveryTarget{failed: failed, source: source, issue: issue, agent: agent, leaderSquad: leaderSquad}, nil
@@ -7509,10 +7643,9 @@ func (s *TaskService) dispatchDelegatedFailureRecovery(ctx context.Context, targ
 		// The recovery run continues the coordinator's run, so it keeps that
 		// run's squad usage attribution.
 		usageSquadID := s.resolveInheritedSquadID(ctx, target.issue, target.agent.ID, squadID, target.source.ID)
-		task, err := s.Queries.CreateAgentTask(ctx, db.CreateAgentTaskParams{
+		params := db.CreateAgentTaskParams{
 			ID:                   dbid.NewV7(),
 			AgentID:              target.agent.ID,
-			RuntimeID:            target.agent.RuntimeID,
 			IssueID:              target.issue.ID,
 			Priority:             priorityToInt(target.issue.Priority),
 			TriggerCommentID:     target.comment.ID,
@@ -7530,6 +7663,17 @@ func (s *TaskService) dispatchDelegatedFailureRecovery(ctx context.Context, targ
 			TriggerEvidenceKind:  pgtype.Text{String: string(attribution.EvidenceDelegatedFailure), Valid: true},
 			TriggerEvidenceRefID: target.failed.ID,
 			HeadSha:              headShaText(s.ResolveIssueReviewSHA(ctx, target.issue.ID)),
+		}
+		var task db.AgentTaskQueue
+		err = s.runEnqueueTx(ctx, target.agent, func(q *db.Queries) error {
+			var err error
+			// A recovery run is delegation, never a direct human action, so
+			// it is placed on team servers only.
+			task, err = s.insertPlacedTask(ctx, q, target.agent, PlacementScope{IssueID: target.issue.ID}, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+				params.RuntimeID = runtimeID
+				return q.CreateAgentTask(ctx, params)
+			})
+			return err
 		})
 		if err == nil {
 			slog.Info("delegated failure recovery task enqueued",

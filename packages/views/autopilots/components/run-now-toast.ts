@@ -33,6 +33,8 @@ export type RunNowBlockedKey =
   | "run_blocked_invocation_not_allowed"
   | "run_blocked_runtime_offline"
   | "run_blocked_agent_runtime_required"
+  | "run_blocked_agent_pool_no_machine"
+  | "run_blocked_agent_pool_no_local_directory_machine"
   | "run_blocked_runtime_access_denied"
   | "run_blocked_target_unavailable"
   | "run_blocked_attribution"
@@ -50,6 +52,12 @@ export function runNowBlockedKey(reasonCode: string | undefined): RunNowBlockedK
     // to a runtime (MUL-5559).
     case "agent_runtime_required":
       return "run_blocked_agent_runtime_required";
+    // Pooled, but no pool machine has the agent's CLI.
+    case "agent_pool_no_machine":
+      return "run_blocked_agent_pool_no_machine";
+    // Pooled, but the project's local directory is on no pool machine.
+    case "agent_pool_no_local_directory_machine":
+      return "run_blocked_agent_pool_no_local_directory_machine";
     // Bound but not permitted there: the agent's owner cannot execute it on
     // the selected private runtime. Retrying never fixes this.
     case "runtime_access_denied":

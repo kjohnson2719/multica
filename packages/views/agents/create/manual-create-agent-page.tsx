@@ -1,17 +1,19 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Loader2, Sparkles } from "@multica/ui/icons";
+import { Loader2, Network, Sparkles } from "@multica/ui/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
 import {
   agentBuilderSessionKeys,
   toStoredAgentDraft,
 } from "@multica/core/agents";
+import { useConfigStore, useFeatureEnabled } from "@multica/core/config";
+import { AGENT_POOLS_V1_FLAG } from "@multica/core/feature-flags";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { usePaidFeatureAccess } from "@multica/core/billing";
 import { useWorkspacePaths } from "@multica/core/paths";
-import { runtimeDisplayLabel } from "@multica/core/runtimes";
+import { providerDisplayName, runtimeDisplayLabel } from "@multica/core/runtimes";
 import type { RuntimeDevice } from "@multica/core/types";
 import { agentListOptions } from "@multica/core/workspace/queries";
 import { Button } from "@multica/ui/components/ui/button";
@@ -24,6 +26,7 @@ import { AgentConfigurationPanel } from "./agent-configuration-panel";
 import { CreateAgentFooter } from "./create-agent-footer";
 import { AgentCreateChip, AgentCreateShell } from "./create-shell";
 import { createPathWithParams } from "./squad-param";
+import { buildPoolToolOptions } from "../components/pool-tools";
 import { useCreateAgentForm } from "./use-create-agent-form";
 import { useCreateAgentSubmit } from "./use-create-agent-submit";
 import { useDuplicateDraftSeed } from "./use-duplicate-draft-seed";
@@ -51,20 +54,34 @@ export function ManualCreateAgentPage() {
   const duplicateId = navigation.searchParams.get("duplicate");
   const squadId = navigation.searchParams.get("squad");
   const runtimeParam = duplicateId ? null : navigation.searchParams.get("runtime");
+  // `?pool=<cli>`: step 1 chose the pool instead of a runtime. Flags arrive
+  // with the app config, after the first render on a cold load (refresh, tab
+  // restore), so a pool link waits for them rather than reading pools as off.
+  const poolsEnabled = useFeatureEnabled(AGENT_POOLS_V1_FLAG, false);
+  const flagsSettled = useConfigStore(
+    (state) => state.configStatus === "ready" || state.configStatus === "error",
+  );
+  const poolParam = duplicateId ? null : navigation.searchParams.get("pool");
+  const poolProvider = poolsEnabled ? poolParam : null;
+  const poolPending = !!poolParam && !poolsEnabled && !flagsSettled;
   // On desktop the location is the tab's URL, and it moves to the done page
   // while this route is still mounted. Its missing `?runtime=` is not a
   // skipped step 1; redirecting on it threw the user back there.
   const onThisRoute = navigation.pathname === paths.newAgentManual();
-  const needsRuntime = onThisRoute && !duplicateId && !runtimeParam;
+  const needsRuntime =
+    onThisRoute && !duplicateId && !runtimeParam && !poolProvider && !poolPending;
 
   useEffect(() => {
     if (needsRuntime) {
-      navigation.replace(createPathWithParams(paths.newAgent(), { squad: squadId }));
+      navigation.replace(
+        createPathWithParams(paths.newAgent(), { squad: squadId, pool: poolParam }),
+      );
     }
-  }, [needsRuntime, navigation, paths, squadId]);
+  }, [needsRuntime, navigation, paths, squadId, poolParam]);
 
   const form = useCreateAgentForm({
-    runtimeSeed: { ready: !needsRuntime, runtimeId: runtimeParam ?? "" },
+    runtimeSeed: { ready: !needsRuntime && !poolPending, runtimeId: runtimeParam ?? "" },
+    pool: poolProvider ? { provider: poolProvider } : null,
   });
   const { data: agents = [] } = useQuery(agentListOptions(wsId));
   const duplicateAgent = duplicateId
@@ -117,7 +134,8 @@ export function ManualCreateAgentPage() {
 
   const submit = useCreateAgentSubmit({
     draft: form.draft,
-    runtimeId: form.selectedRuntime?.id ?? null,
+    runtimeId: poolProvider ? null : form.selectedRuntime?.id ?? null,
+    pooled: poolProvider ? { provider: poolProvider } : null,
     runtimeProvider: form.selectedRuntime?.provider,
     squadId,
     duplicateSource: duplicateAgent,
@@ -131,7 +149,9 @@ export function ManualCreateAgentPage() {
     navigation.replace(
       createPathWithParams(paths.newAgent(), {
         squad: squadId,
-        runtime: form.draft.runtimeId || runtimeParam,
+        ...(poolProvider
+          ? { pool: poolProvider }
+          : { runtime: form.draft.runtimeId || runtimeParam }),
       }),
     );
 
@@ -147,8 +167,12 @@ export function ManualCreateAgentPage() {
   const [startingAi, setStartingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const runtime = form.selectedRuntime;
+  // A builder conversation runs on one runtime, which a pooled draft lacks.
   const canAskAi =
-    !!runtime && runtime.runtime_mode !== "cloud" && runtime.status === "online";
+    !poolProvider &&
+    !!runtime &&
+    runtime.runtime_mode !== "cloud" &&
+    runtime.status === "online";
   const askAi = async () => {
     if (!runtime) return;
     setStartingAi(true);
@@ -185,7 +209,7 @@ export function ManualCreateAgentPage() {
   const canCreate =
     form.draft.name.trim().length > 0 && form.draftReady && !submit.creating;
 
-  if (needsRuntime) return null;
+  if (needsRuntime || poolPending) return null;
 
   return (
     <AgentCreateShell
@@ -262,7 +286,17 @@ export function ManualCreateAgentPage() {
               form.setDraft((current) => ({ ...current, name }));
             }}
             runtimeSummary={
-              duplicateId ? undefined : (
+              duplicateId ? undefined : poolProvider ? (
+                <PoolSummaryCard
+                  provider={poolProvider}
+                  machinesOnline={
+                    buildPoolToolOptions(form.runtimes, form.currentUserId).find(
+                      (tool) => tool.provider === poolProvider,
+                    )?.machinesOnline ?? 0
+                  }
+                  onChange={changeRuntime}
+                />
+              ) : (
                 <RuntimeSummaryCard
                   runtime={runtime}
                   loading={form.runtimesLoading}
@@ -283,6 +317,39 @@ export function ManualCreateAgentPage() {
         onCancel={leave}
       />
     </AgentCreateShell>
+  );
+}
+
+function PoolSummaryCard({
+  provider,
+  machinesOnline,
+  onChange,
+}: {
+  provider: string;
+  machinesOnline: number;
+  onChange: () => void;
+}) {
+  const { t } = useT("agents");
+  return (
+    <div>
+      <p className="mb-1.5 text-label font-medium">
+        {t(($) => $.creation_studio.runtime_label)}
+      </p>
+      <div className="flex min-h-10 items-center gap-2.5 rounded-lg border bg-muted/30 px-3 py-2">
+        <Network aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-label font-medium">
+            {t(($) => $.pickers.pool_trigger, { tool: providerDisplayName(provider) })}
+          </span>
+          <span className="block truncate text-caption text-muted-foreground">
+            {t(($) => $.pickers.pool_machines_online, { count: machinesOnline })}
+          </span>
+        </span>
+        <Button variant="ghost" size="sm" onClick={onChange}>
+          {t(($) => $.creation_studio.change_runtime)}
+        </Button>
+      </div>
+    </div>
   );
 }
 

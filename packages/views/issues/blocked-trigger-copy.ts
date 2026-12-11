@@ -24,6 +24,10 @@ export function blockedReasonLabel(reasonCode: string, t: IssuesT): string {
       return t(($) => $.comment.trigger_blocked_runtime_profile_missing);
     case "agent_runtime_required":
       return t(($) => $.comment.trigger_blocked_agent_runtime_required);
+    case "agent_pool_no_machine":
+      return t(($) => $.comment.trigger_blocked_agent_pool_no_machine);
+    case "agent_pool_no_local_directory_machine":
+      return t(($) => $.comment.trigger_blocked_agent_pool_no_local_directory_machine);
     case "runtime_access_denied":
       return t(($) => $.comment.trigger_blocked_runtime_access_denied);
     default:
@@ -47,6 +51,10 @@ export function blockedShortReasonLabel(reasonCode: string, t: IssuesT): string 
       return t(($) => $.comment.trigger_blocked_short_runtime_profile_missing);
     case "agent_runtime_required":
       return t(($) => $.comment.trigger_blocked_short_agent_runtime_required);
+    case "agent_pool_no_machine":
+      return t(($) => $.comment.trigger_blocked_short_agent_pool_no_machine);
+    case "agent_pool_no_local_directory_machine":
+      return t(($) => $.comment.trigger_blocked_short_agent_pool_no_local_directory_machine);
     case "runtime_access_denied":
       return t(($) => $.comment.trigger_blocked_short_runtime_access_denied);
     default:

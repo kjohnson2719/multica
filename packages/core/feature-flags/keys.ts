@@ -1,5 +1,6 @@
 export const COMPOSIO_MCP_APPS_FLAG = "composio_mcp_apps";
 export const PLUGINS_V1_FLAG = "plugins_v1";
+export const AGENT_POOLS_V1_FLAG = "agent_pools_v1";
 // Deployment-wide PR hub; off by default.
 export const PR_HUB_FLAG = "pr_hub";
 export const BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG =

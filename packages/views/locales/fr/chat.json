@@ -40,6 +40,8 @@
     "send_failed_toast": "Échec de l'envoi du message",
     "send_blocked_toast": "Message non envoyé — vous n'avez plus la permission d'utiliser cet agent",
     "runtime_required_toast": "Message non envoyé — associez d'abord un runtime à cet agent",
+    "pool_no_machine_toast": "Message non envoyé — aucune machine du pool ne peut exécuter la CLI de cet agent",
+    "pool_no_local_directory_toast": "Message non envoyé — aucune machine du pool n'a le dossier local de ce projet",
     "runtime_access_denied_toast": "Le runtime privé de cet agent n'est pas accessible. Rendez le runtime public ou associez l'agent à un runtime accessible.",
     "attachment_bind_failed_toast": "Message envoyé, mais les fichiers n'ont pas été joints. Veuillez réessayer dans un instant.",
     "add_tooltip": "Ajouter",

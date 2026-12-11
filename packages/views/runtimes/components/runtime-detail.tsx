@@ -60,6 +60,7 @@ import { RateLimitSection } from "./rate-limit-section";
 import { DeleteRuntimeDialog } from "./delete-runtime-dialog";
 import { RuntimeAccessEditor, RuntimeAccessReadout } from "./runtime-access-editor";
 import { RuntimeConcurrencyField } from "./runtime-concurrency-field";
+import { RuntimePoolRoleSection } from "./runtime-pool-role";
 import { DeleteRuntimeProfileDialog } from "./delete-runtime-profile-dialog";
 import { runtimeRowLabel } from "./runtime-machines";
 import { useT, useTimeAgo } from "../../i18n";
@@ -401,6 +402,9 @@ function RuntimeProperties({
           )}
         </div>
       </ObjectPanelSection>
+      {/* Lending the machine to pooled agents is the owner's call, like
+          visibility, so it shares the owner-only gate. */}
+      <RuntimePoolRoleSection runtime={runtime} canEdit={canEditVisibility} />
       <ObjectPanelSection title={t(($) => $.detail.concurrency_title)}>
         <div className="pr-0.5 pt-1">
           <RuntimeConcurrencyField runtime={runtime} canEdit={canEditRuntime} />

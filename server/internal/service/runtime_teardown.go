@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -60,6 +61,32 @@ func ValidateRuntimeAgentWorkspaces(runtime db.AgentRuntime, agents []db.Agent) 
 	return nil
 }
 
+// RelocatePooledTasksBeforeTeardown re-places the queued pooled tasks on
+// runtimeIDs onto other machines so the runtime teardown that follows does
+// not cancel them. Call it BEFORE beginning the teardown transaction, never
+// inside it: each move takes its agent lock in its own transaction, and the
+// teardown holds agent_runtime row locks (MUL-9501).
+//
+// Best effort, and never blocks the delete: a failure is logged. A task no
+// other machine can take stays and is cancelled by the teardown, as is a
+// pooled task enqueued onto the runtime between this call and the teardown
+// transaction. That window is an accepted race: the runtime is going away
+// and the run can be retried.
+func (s *TaskService) RelocatePooledTasksBeforeTeardown(ctx context.Context, runtimeIDs ...pgtype.UUID) {
+	if s == nil || len(runtimeIDs) == 0 {
+		return
+	}
+	moved, err := s.RelocatePooledQueuedTasks(ctx, runtimeIDs, PoolMoveReasonRuntimeDeleted)
+	if err != nil {
+		slog.Warn("relocating pooled tasks before runtime teardown failed; the teardown cancels what stayed",
+			"runtime_count", len(runtimeIDs), "moved", moved, "error", err)
+		return
+	}
+	if moved > 0 {
+		slog.Info("relocated pooled tasks before runtime teardown", "runtime_count", len(runtimeIDs), "moved", moved)
+	}
+}
+
 // TeardownRuntime performs the shared mutation phase used immediately before
 // deleting an agent_runtime row. It takes the runtime and bound-user-agent row
 // locks itself; callers that already locked them for a confirmation check can
@@ -70,6 +97,10 @@ func ValidateRuntimeAgentWorkspaces(runtime db.AgentRuntime, agents []db.Agent) 
 // non-FK dependencies are pruned; their runtime-local builder drafts and chat
 // draft restores are deleted with them. Task history is detached before runtime
 // deletion so the legacy ON DELETE CASCADE cannot erase it.
+//
+// Queued pooled tasks on the runtime are cancelled here like any other active
+// work; callers that cancel should first move them off with
+// RelocatePooledTasksBeforeTeardown, outside their transaction.
 func TeardownRuntime(ctx context.Context, qtx *db.Queries, runtimeID pgtype.UUID, opts RuntimeTeardownOptions) (RuntimeTeardownResult, error) {
 	var out RuntimeTeardownResult
 

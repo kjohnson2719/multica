@@ -25,6 +25,25 @@ describe("isAgentRuntimeBound", () => {
     ).toBe(false);
   });
 
+  it("treats a pooled agent as bound even though runtime_id is empty", () => {
+    expect(
+      isAgentRuntimeBound({
+        runtime_id: "",
+        runtime_bound: true,
+        placement_mode: "pooled",
+      }),
+    ).toBe(true);
+    expect(
+      isAgentRuntimeBound({ runtime_id: "", placement_mode: "pooled" }),
+    ).toBe(true);
+  });
+
+  it("does not treat an explicit bound agent without a runtime as bound", () => {
+    expect(
+      isAgentRuntimeBound({ runtime_id: "", placement_mode: "bound" }),
+    ).toBe(false);
+  });
+
   it("fails closed for partial legacy payloads", () => {
     expect(
       isAgentRuntimeBound({

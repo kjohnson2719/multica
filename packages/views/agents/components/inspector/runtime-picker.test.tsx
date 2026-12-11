@@ -13,12 +13,21 @@ vi.mock("../../../common/actor-avatar", () => ({
   ActorAvatar: () => null,
 }));
 
+const flags = vi.hoisted(() => ({ pools: false }));
+vi.mock("@multica/core/config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@multica/core/config")>()),
+  useFeatureEnabled: (key: string) => key === "agent_pools_v1" && flags.pools,
+}));
+
 // Provider logos are inline SVGs with no behavior under test.
 vi.mock("../../../runtimes/components/provider-logo", () => ({
   ProviderLogo: () => null,
 }));
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { Agent } from "@multica/core/types";
 import { RuntimePicker } from "./runtime-picker";
+import { useExecutionControls } from "./use-execution-controls";
 
 const TEST_RESOURCES = {
   en: { common: enCommon, agents: enAgents, issues: enIssues },
@@ -119,7 +128,10 @@ function openPicker() {
 }
 
 describe("RuntimePicker (agent settings)", () => {
-  beforeEach(() => cleanup());
+  beforeEach(() => {
+    cleanup();
+    flags.pools = false;
+  });
   afterEach(() => cleanup());
 
   it("labels the trigger with the runtime, not just the machine", () => {
@@ -241,5 +253,121 @@ describe("RuntimePicker (agent settings)", () => {
 
     expect(screen.getByRole("button", { name: /^Claude/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Codex/ })).toBeTruthy();
+  });
+});
+
+const POOL_TOOLS = [
+  { provider: "claude", machinesOnline: 2 },
+  { provider: "codex", machinesOnline: 0 },
+];
+
+describe("RuntimePicker pool option", () => {
+  beforeEach(() => {
+    cleanup();
+    flags.pools = false;
+  });
+  afterEach(() => cleanup());
+
+  it("offers Pool beside the machines only with the flag on", () => {
+    const onSelectPool = vi.fn();
+    renderPicker({ pool: { tools: POOL_TOOLS, provider: null, onSelect: onSelectPool } });
+    openPicker();
+    fireEvent.click(screen.getByRole("button", { name: "Back to machines" }));
+    expect(screen.queryByRole("button", { name: /^Pool/ })).toBeNull();
+
+    cleanup();
+    flags.pools = true;
+    renderPicker({ pool: { tools: POOL_TOOLS, provider: null, onSelect: onSelectPool } });
+    openPicker();
+    fireEvent.click(screen.getByRole("button", { name: "Back to machines" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Pool/ }));
+    expect(screen.getByText("2 machines online")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Codex/ }));
+    expect(onSelectPool).toHaveBeenCalledWith("codex");
+  });
+
+  it("labels a pooled agent's trigger with the pool and its CLI", () => {
+    flags.pools = true;
+    renderPicker({ value: "", pool: { tools: POOL_TOOLS, provider: "claude", onSelect: vi.fn() } });
+    const trigger = screen.getByRole("button", { name: "Runtime · Pool · Claude" });
+    fireEvent.click(trigger);
+    // Opens on the pool's CLI list, with the current one checked.
+    expect(screen.getByRole("button", { name: /^Claude/ })).toBeTruthy();
+  });
+});
+
+function PoolHarness({
+  agent,
+  update,
+}: {
+  agent: Agent;
+  update: (data: Record<string, unknown>) => Promise<void>;
+}) {
+  const controls = useExecutionControls({
+    agent,
+    runtime: RT_CLAUDE,
+    runtimes: ALL_RUNTIMES,
+    currentUserId: ME,
+    update,
+  });
+  return (
+    <RuntimePicker
+      variant="field"
+      showLabel={false}
+      value={controls.pooled ? "" : agent.runtime_id}
+      runtimes={controls.runtimeOptions}
+      members={MEMBERS}
+      currentUserId={ME}
+      pool={controls.pool}
+      onChange={controls.changeRuntime}
+    />
+  );
+}
+
+describe("useExecutionControls pool placement", () => {
+  beforeEach(() => {
+    cleanup();
+    flags.pools = true;
+  });
+
+  function mountHarness(agent: Agent) {
+    const update = vi.fn().mockResolvedValue(undefined);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <I18nProvider locale="en" resources={TEST_RESOURCES}>
+          <PoolHarness agent={agent} update={update} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    return update;
+  }
+
+  it("moves a bound agent to the pool with the chosen CLI", () => {
+    const update = mountHarness({ id: "agent-1", runtime_id: "rt-claude", placement_mode: "bound" } as Agent);
+    openPicker();
+    fireEvent.click(screen.getByRole("button", { name: "Back to machines" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Pool/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Claude/ }));
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ placement_mode: "pooled", pool_provider: "claude" }),
+    );
+    expect(update.mock.calls[0]![0]).not.toHaveProperty("runtime_id");
+  });
+
+  it("binds a pooled agent back to a runtime explicitly", () => {
+    const update = mountHarness({
+      id: "agent-1",
+      runtime_id: "",
+      placement_mode: "pooled",
+      pool_provider: "claude",
+    } as Agent);
+    fireEvent.click(screen.getByRole("button", { name: /^Runtime · Pool/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to machines" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Jiayuan's MacBook Pro/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Codex/ }));
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ placement_mode: "bound", runtime_id: "rt-codex" }),
+    );
   });
 });

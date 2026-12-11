@@ -800,6 +800,10 @@ func main() {
 	// Source-context cleanup is object-store work, so it gets its own goroutine
 	// instead of a slot in the runtime sweep tick.
 	go runSourceContextSweeper(sweepCtx, taskSvc)
+	// Pooled agents: move stranded queued tasks to another eligible machine.
+	if poolRebalancerReady(taskSvc) {
+		go runPoolRebalanceSweeper(sweepCtx, taskSvc)
+	}
 	go inboxTrimmer.Run(sweepCtx)
 	go runEnvironmentLogSweeper(sweepCtx, queries)
 	go runCommentIdempotencySweeper(sweepCtx, queries)

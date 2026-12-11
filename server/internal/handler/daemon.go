@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -365,6 +366,11 @@ type DaemonRegisterRequest struct {
 		CommandName string `json:"command_name"`
 		Reason      string `json:"reason"`
 	} `json:"failed_profiles"`
+	// MaxConcurrentTasks is the daemon's machine-wide task limit
+	// (MULTICA_DAEMON_MAX_CONCURRENT_TASKS). Pooled placement reads it as the
+	// machine's capacity. Older daemons omit it (0); the stored value is then
+	// left as it was (NULL on a new machine, meaning the default).
+	MaxConcurrentTasks int `json:"max_concurrent_tasks,omitempty"`
 }
 
 type daemonWorkspaceReposResponse struct {
@@ -483,6 +489,30 @@ func (h *Handler) inheritMachineCustomName(ctx context.Context, q *db.Queries, r
 		return rt
 	}
 	return updated
+}
+
+// inheritMachinePoolRole gives a just-inserted runtime row the pool role of
+// the owner's other runtimes on the same machine (pool roles are set per
+// machine). Existing rows are never touched: a role the owner set stays.
+// Best effort, like inheritMachineCustomName: a failure leaves 'none'.
+func inheritMachinePoolRole(ctx context.Context, q *db.Queries, rt db.AgentRuntime, inserted bool) db.AgentRuntime {
+	if !inserted || !rt.DaemonID.Valid || !rt.OwnerID.Valid || rt.RuntimeMode != "local" || rt.PoolRole != "none" {
+		return rt
+	}
+	role, err := q.InheritMachinePoolRole(ctx, db.InheritMachinePoolRoleParams{
+		ID:          rt.ID,
+		WorkspaceID: rt.WorkspaceID,
+		DaemonID:    rt.DaemonID.String,
+		OwnerID:     rt.OwnerID,
+	})
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("register: inherit machine pool role failed", "runtime_id", uuidToString(rt.ID), "error", err)
+		}
+		return rt
+	}
+	rt.PoolRole = role
+	return rt
 }
 
 var errRuntimeProfileDisabled = errors.New("runtime profile is disabled")
@@ -918,6 +948,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				Visibility:     prow.Visibility,
 				SharedWith:     prow.SharedWith,
 				ProfileID:      prow.ProfileID,
+				PoolRole:       prow.PoolRole, // never written by the upsert
 			}
 		} else {
 			row, err := qtx.UpsertAgentRuntime(r.Context(), db.UpsertAgentRuntimeParams{
@@ -972,6 +1003,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				Visibility:     row.Visibility,
 				SharedWith:     row.SharedWith,
 				ProfileID:      row.ProfileID,
+				PoolRole:       row.PoolRole, // never written by the upsert
 			}
 		}
 
@@ -979,6 +1011,9 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		// shared custom name so the machine title stays stable as providers come
 		// and go (MUL-4217). Shared with the failed-profile path below.
 		registered = h.inheritMachineCustomName(r.Context(), qtx, registered, inserted)
+		// Likewise a new tool on a machine in the pool joins with the machine's
+		// pool role instead of 'none' (which the machine page would hide).
+		registered = inheritMachinePoolRole(r.Context(), qtx, registered, inserted)
 
 		// Inserted is false for normal daemon reconnects/upserts, so
 		// runtime_ready is a first-ready-per-runtime-row signal.
@@ -1117,6 +1152,21 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 			DaemonID:    prow.DaemonID,
 			CustomName:  prow.CustomName,
 		}, prow.Inserted)
+	}
+
+	// The machine-wide limit lives beside the rows the upserts just wrote (they
+	// never touch it, nor pool_role). Inside the registration transaction, so it
+	// is serialized per (workspace, daemon_id) with every other registration.
+	if req.MaxConcurrentTasks > 0 {
+		if err := qtx.SetDaemonMaxConcurrentTasks(r.Context(), db.SetDaemonMaxConcurrentTasksParams{
+			Value:       int32(min(req.MaxConcurrentTasks, math.MaxInt32)),
+			WorkspaceID: wsUUID,
+			DaemonID:    req.DaemonID,
+		}); err != nil {
+			slog.Warn("register: record daemon max concurrent tasks failed", append(logger.RequestAttrs(r), "error", err)...)
+			writeError(w, http.StatusInternalServerError, "failed to register runtime")
+			return
+		}
 	}
 
 	if err := tx.Commit(r.Context()); err != nil {
@@ -1323,6 +1373,14 @@ func (h *Handler) mergeLegacyRuntime(ctx context.Context, newRuntimeID, oldRunti
 		LegacyDaemonID: strToText(legacyID),
 	}); err != nil {
 		return fmt.Errorf("record legacy daemon_id: %w", err)
+	}
+	// The machine's pool membership survives the merge (unless the new row
+	// already has a role of its own).
+	if err := qtx.CarryRuntimePoolRole(ctx, db.CarryRuntimePoolRoleParams{
+		NewID: newRuntimeID,
+		OldID: oldRuntimeID,
+	}); err != nil {
+		return fmt.Errorf("carry pool role: %w", err)
 	}
 	if err := qtx.DeleteAgentRuntime(ctx, oldRuntimeID); err != nil {
 		return fmt.Errorf("delete old runtime: %w", err)
@@ -2701,6 +2759,7 @@ func (h *Handler) finalizeClaimDelivery(
 	daemonTokens ...db.CreateDaemonTokenParams,
 ) (receipt []pgtype.UUID, deliveryFailure *claimBuildFailure, err error) {
 	var agentOwnerID pgtype.UUID
+	poolIneligible := false
 	authorize := func(qtx *db.Queries, tokenParams *db.CreateTaskTokenParams) error {
 		// Any concurrent UpsertAgentRuntime/visibility flip that would change
 		// owner_id or visibility blocks until this transaction commits, so the
@@ -2722,13 +2781,27 @@ func (h *Handler) finalizeClaimDelivery(
 		if aerr != nil {
 			return fmt.Errorf("re-read agent for delivery authorization: %w", aerr)
 		}
-		if agent.RuntimeID != task.RuntimeID {
+		if agent.PlacementMode == "pooled" {
+			// A pooled agent has no binding or owner pairing to check: the
+			// runtime must still be pool-eligible for this task's pool
+			// originator (a plain read; no further row locks).
+			eligible, eerr := service.PooledTaskRuntimeEligible(ctx, qtx, agent.ID, *task)
+			if eerr != nil {
+				return fmt.Errorf("check pool eligibility for delivery: %w", eerr)
+			}
+			if !eligible {
+				poolIneligible = true
+				return &service.ClaimDeliveryAuthzError{
+					Reason: "error_runtime_access_denied",
+					Detail: "runtime is not pool-eligible for this task at delivery gate",
+				}
+			}
+		} else if agent.RuntimeID != task.RuntimeID {
 			return &service.ClaimDeliveryAuthzError{
 				Reason: "error_agent_runtime_changed",
 				Detail: "agent runtime changed before delivery",
 			}
-		}
-		if locked.Visibility == "private" && locked.OwnerID.Valid && !service.RuntimeAllowsUser(locked, agent.OwnerID) {
+		} else if locked.Visibility == "private" && locked.OwnerID.Valid && !service.RuntimeAllowsUser(locked, agent.OwnerID) {
 			agentOwnerID = agent.OwnerID
 			return &service.ClaimDeliveryAuthzError{
 				Reason: "error_runtime_access_denied",
@@ -2787,7 +2860,9 @@ func (h *Handler) finalizeClaimDelivery(
 		return nil, failure, nil
 	default:
 		userMessage := "This private runtime cannot run the assigned agent because the agent and runtime have different owners."
-		if authzErr.Reason == "error_runtime_owner_missing" {
+		if poolIneligible {
+			userMessage = pooledRuntimeIneligibleMessage
+		} else if authzErr.Reason == "error_runtime_owner_missing" {
 			userMessage = "This runtime cannot run the assigned agent because the runtime has no owner."
 		} else if !agentOwnerID.Valid {
 			userMessage = "This private runtime cannot run the assigned agent because the agent has no owner."
@@ -2801,6 +2876,11 @@ func (h *Handler) finalizeClaimDelivery(
 		return nil, failure, nil
 	}
 }
+
+// pooledRuntimeIneligibleMessage is the task error when a pooled agent's task
+// reaches a machine that may no longer run it (it left the pool, changed tool,
+// or is a personal machine of someone other than the person who started it).
+const pooledRuntimeIneligibleMessage = "This machine can no longer run this pooled agent's task. Retry the task to place it on an eligible machine."
 
 // claimBuildFailure captures a pre-response failure from
 // buildClaimedTaskResponse (workspace isolation, chat-input load/empty, ...) so
@@ -3280,7 +3360,37 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	// changing task state, but Agent mutations do not stay locked through HTTP
 	// response assembly. Recheck the freshly loaded Agent here so a rebind or
 	// owner change that committed after the claim cannot reach the daemon.
-	if agent.RuntimeID != task.RuntimeID {
+	if agent.PlacementMode == "pooled" {
+		// A pooled agent replaces both the binding and the owner checks with
+		// pool eligibility for this task's pool originator.
+		eligible, eerr := service.PooledTaskRuntimeEligible(r.Context(), h.Queries, agent.ID, *task)
+		if eerr != nil {
+			slog.Error("daemon claim: pool eligibility check failed; requeueing claim",
+				"task_id", uuidToString(task.ID), "agent_id", uuidToString(task.AgentID), "error", eerr)
+			if _, requeueErr := h.TaskService.RequeueTaskAfterClaimFailure(r.Context(), *task); requeueErr != nil {
+				slog.Error("daemon claim: requeue after pool eligibility failure failed; stale reclaim will recover it",
+					"task_id", uuidToString(task.ID), "error", requeueErr)
+			}
+			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, &claimBuildFailure{
+				outcome: "error_pool_eligibility",
+				status:  http.StatusInternalServerError,
+				message: "failed to check pool eligibility",
+			}
+		}
+		if !eligible {
+			slog.Warn("daemon claim: runtime not pool-eligible for task; refusing dispatch",
+				"task_id", uuidToString(task.ID),
+				"agent_id", uuidToString(task.AgentID),
+				"runtime_id", runtimeID,
+			)
+			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, h.failClaimedTaskBeforeLaunch(
+				r.Context(), task,
+				pooledRuntimeIneligibleMessage,
+				taskfailure.ReasonRuntimeAccessDenied,
+				"error_runtime_access_denied", http.StatusForbidden, "runtime is not pool-eligible for task",
+			)
+		}
+	} else if agent.RuntimeID != task.RuntimeID {
 		slog.Warn("daemon claim: agent runtime changed before delivery; refusing dispatch",
 			"task_id", uuidToString(task.ID),
 			"agent_id", uuidToString(task.AgentID),
@@ -3293,8 +3403,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			taskfailure.ReasonInvalidTaskIdentity,
 			"error_agent_runtime_changed", http.StatusConflict, "agent runtime changed before task delivery",
 		)
-	}
-	if runtime.Visibility == "private" && runtime.OwnerID.Valid && !service.RuntimeAllowsUser(runtime, agent.OwnerID) {
+	} else if runtime.Visibility == "private" && runtime.OwnerID.Valid && !service.RuntimeAllowsUser(runtime, agent.OwnerID) {
 		userMessage := "This private runtime cannot run the assigned agent because the agent and runtime have different owners."
 		if !agent.OwnerID.Valid {
 			userMessage = "This private runtime cannot run the assigned agent because the agent has no owner."
@@ -3435,6 +3544,12 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		ServiceTier:           agent.ServiceTier.String,
 		RuntimeConfig:         runtimeConfig,
 		DisabledRuntimeSkills: disabledRuntimeSkillsFor(agent.DisabledRuntimeSkills, runtimeID, runtime.Provider),
+	}
+	// A pooled agent uses only the skills attached to it in Multica: every
+	// machine-local skill is hidden, so no per-skill denylist is needed.
+	if agent.PlacementMode == agentPlacementPooled {
+		resp.Agent.IgnoreRuntimeLocalSkills = true
+		resp.Agent.DisabledRuntimeSkills = nil
 	}
 	// Snapshot the agent's persistent OpenClaw model override for this claim.
 	// It applies to every claim until changed or cleared; later edits do not

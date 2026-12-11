@@ -91,7 +91,7 @@ func (h *Handler) triggerDocCommentAgents(r *http.Request, doc db.Doc, root db.D
 		if err != nil {
 			continue
 		}
-		if !h.canInvokeAgent(ctx, agent, actorType, actorID, originator, workspaceID) || agent.ArchivedAt.Valid || !agent.RuntimeID.Valid {
+		if !h.canInvokeAgent(ctx, agent, actorType, actorID, originator, workspaceID) || agent.ArchivedAt.Valid || !service.AgentHasExecutionTarget(agent) {
 			continue
 		}
 		// On a private doc, only agents that will pass PreferTrigger for the

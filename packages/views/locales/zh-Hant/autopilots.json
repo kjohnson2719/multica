@@ -75,6 +75,8 @@
     "run_blocked_invocation_not_allowed": "未觸發——你沒有該自動化所用 AI 代理的使用權限",
     "run_blocked_runtime_offline": "未觸發——該 AI 代理的執行時已離線",
     "run_blocked_agent_runtime_required": "未觸發——該 AI 代理未繫結執行時，繫結後才能執行",
+    "run_blocked_agent_pool_no_machine": "未觸發——資源池中沒有機器能執行該 AI 代理的 CLI",
+    "run_blocked_agent_pool_no_local_directory_machine": "未觸發——資源池中沒有機器擁有該專案的本機目錄",
     "run_blocked_runtime_access_denied": "未觸發——無法存取此 AI 代理的私有執行時。請將該執行時設為公開，或將 AI 代理綁定到可存取的執行時。",
     "run_blocked_target_unavailable": "未觸發——該 AI 代理不可用",
     "run_blocked_attribution": "未觸發——沒有可用的活躍成員來執行此自動化。",

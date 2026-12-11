@@ -84,6 +84,14 @@ const (
 	// FailExpiredRuntimeReconnectRetries.
 	ReasonRuntimeReconnectTimeout Reason = "runtime_reconnect_timeout"
 
+	// ReasonAgentPoolNoMachine: a pooled agent's queued run stayed ineligible
+	// on its machine with no machine in the pool able to take it for the
+	// stranded grace (10 minutes). Non-retryable: a retry would find no
+	// machine either. Shares the agent_pool_no_machine wire value with
+	// dispatch.ReasonAgentPoolNoMachine. Written by the pool rebalancer
+	// (FailStrandedPooledTask).
+	ReasonAgentPoolNoMachine Reason = "agent_pool_no_machine"
+
 	// ReasonRuntimeRecovery: the daemon restarted while the task was
 	// in flight; the prior session is unrecoverable. Written by
 	// RecoverOrphanedTasksForRuntime at daemon startup.
@@ -315,6 +323,7 @@ var allReasons = []Reason{
 	ReasonRuntimeOffline,
 	ReasonRuntimeAccessRevoked,
 	ReasonRuntimeReconnectTimeout,
+	ReasonAgentPoolNoMachine,
 	ReasonRuntimeRecovery,
 	ReasonTimeout,
 	ReasonProcessCleanupUnconfirmed,

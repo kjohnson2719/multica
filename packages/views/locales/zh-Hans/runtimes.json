@@ -144,6 +144,17 @@
     "diagnostics_cli": "CLI",
     "diagnostics_visibility": "可见性",
     "concurrency_title": "并发",
+    "pool_role_title": "资源池角色",
+    "pool_role_label": {
+      "none": "不加入资源池",
+      "team": "团队服务器",
+      "personal": "个人：仅我的运行"
+    },
+    "pool_role_team_hint": "任何人发起的资源池智能体运行都会使用这台机器及其 CLI 登录账号。",
+    "pool_role_machine_hint": "应用于你在这台机器上的所有运行时。",
+    "pool_role_mixed": "混合",
+    "pool_role_mixed_hint": "这台机器上的运行时角色不一致。选择一个即可应用到全部运行时。",
+    "pool_role_toast_failed": "更新资源池角色失败",
     "concurrency_none": "不限制",
     "concurrency_hint": "此运行时上所有智能体同时进行的运行总数上限（{{min}}–{{max}}）。留空表示不限制。",
     "toast_concurrency_failed": "更新并发上限失败",

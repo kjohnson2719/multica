@@ -390,3 +390,32 @@ it("drops settings a Qoder runtime cannot run from a draft started elsewhere", (
   expect(local).not.toHaveProperty("runtime_config");
   expect(local.skill_ids).toEqual(["skill-1"]);
 });
+
+describe("pooled create request", () => {
+  it("omits runtime_id and sends the provider tool", () => {
+    const request = buildCreateAgentRequest({
+      draft: draft(),
+      pooled: { provider: "codex" },
+    });
+    expect(request).not.toHaveProperty("runtime_id");
+    expect(request.placement_mode).toBe("pooled");
+    expect(request.pool_provider).toBe("codex");
+    expect(request).not.toHaveProperty("pool_runtime_profile_id");
+  });
+
+  it("sends the runtime profile tool", () => {
+    const request = buildCreateAgentRequest({
+      draft: draft(),
+      pooled: { runtimeProfileId: "profile-1" },
+    });
+    expect(request).not.toHaveProperty("runtime_id");
+    expect(request.pool_runtime_profile_id).toBe("profile-1");
+    expect(request).not.toHaveProperty("pool_provider");
+  });
+
+  it("a bound request is unchanged", () => {
+    const request = buildCreateAgentRequest({ draft: draft(), runtimeId: "runtime-1" });
+    expect(request.runtime_id).toBe("runtime-1");
+    expect(request).not.toHaveProperty("placement_mode");
+  });
+});
