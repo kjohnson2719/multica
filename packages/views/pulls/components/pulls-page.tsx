@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+} from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -22,7 +29,7 @@ import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { IconButton } from "@multica/ui/components/common/icon-button";
 import { useFeatureEnabled } from "@multica/core/config";
 import { PR_HUB_FLAG } from "@multica/core/feature-flags/keys";
-import { useCurrentWorkspace } from "@multica/core/paths";
+import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import { useCurrentMember } from "@multica/core/permissions";
 import { BUILTIN_VIEWS, inView, matches } from "@multica/core/pulls/logic";
 import { pullsListOptions, pullsViewsOptions } from "@multica/core/pulls/queries";
@@ -30,6 +37,7 @@ import type { PullItem, PullsSavedView } from "@multica/core/types";
 import { useT, useTimeAgo } from "../../i18n";
 import { CollectionPageState } from "../../layout/collection-page";
 import { PageHeader } from "../../layout/page-header";
+import { AppLink } from "../../navigation";
 import { prKey } from "../copy";
 import { usePullActions } from "../use-pull-actions";
 import { usePullsSelectedPr, usePullsUrlState } from "../use-pulls-url-state";
@@ -43,6 +51,8 @@ import { PullsList } from "./pulls-list";
 const EMPTY_ITEMS: PullItem[] = [];
 const EMPTY_VIEWS: PullsSavedView[] = [];
 const BUILTIN = new Set<string>(BUILTIN_VIEWS);
+/** Views that follow the viewer's GitHub login and need it connected. */
+const VIEWER_VIEWS = new Set<string>(["needs", "mine", "review"]);
 
 const VIEW_ICONS: Record<string, typeof Bell> = {
   needs: Bell,
@@ -193,11 +203,14 @@ function PullsPageContent({ wsId }: { wsId: string }) {
   const [selectedKey, select] = usePullsSelectedPr();
   const [band, setBand] = useBandPreference();
   const actions = usePullActions();
+  const paths = useWorkspacePaths();
+  const listRef = useRef<HTMLDivElement>(null);
 
   const { data: list, isError, refetch } = useQuery(pullsListOptions(wsId));
   const { data: savedViews = EMPTY_VIEWS } = useQuery(pullsViewsOptions(wsId));
   const items = list?.items ?? EMPTY_ITEMS;
   const viewer = list?.viewer_login ?? null;
+  const notConnected = !!list && list.viewer_login === null && VIEWER_VIEWS.has(state.view);
   const insights = state.view === "insights";
   const label = useViewLabel(state.view, savedViews);
   const Icon = VIEW_ICONS[state.view] ?? Layers;
@@ -259,18 +272,30 @@ function PullsPageContent({ wsId }: { wsId: string }) {
     setAnchor(next);
   }, []);
 
+  const clearChecked = () => {
+    setChecked(new Set());
+    setAnchor(null);
+  };
+
+  // Closing the pane unmounts whatever had focus in it, so focus returns to
+  // the list and its keys (j/k/x/o/c) keep working.
+  const closeDetail = () => {
+    select(null);
+    listRef.current?.focus();
+  };
+
   // Esc closes the row menu first (the menu does that itself), then clears
-  // the checked rows, then closes the detail pane.
+  // the checked rows (and the shift-click anchor), then closes the detail pane.
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Escape") return;
     const target = event.target as Element;
     if (target.closest?.("[data-slot=context-menu-content]")) return;
     if (checked.size > 0) {
       event.preventDefault();
-      setChecked(new Set());
+      clearChecked();
     } else if (selectedKey) {
       event.preventDefault();
-      select(null);
+      closeDetail();
     }
   };
 
@@ -371,8 +396,26 @@ function PullsPageContent({ wsId }: { wsId: string }) {
                   />
                 ) : !list ? (
                   <ListSkeleton />
+                ) : notConnected ? (
+                  <CollectionPageState
+                    icon={User}
+                    size="compact"
+                    title={t(($) => $.page.connect_title)}
+                    description={t(($) => $.page.connect_hint)}
+                    actions={
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        render={<AppLink href={`${paths.settings()}?tab=profile`} />}
+                        nativeButton={false}
+                      >
+                        {t(($) => $.panel.connect)}
+                      </Button>
+                    }
+                  />
                 ) : (
                   <PullsList
+                    listRef={listRef}
                     rows={rows}
                     now={now}
                     group={state.group}
@@ -396,10 +439,13 @@ function PullsPageContent({ wsId }: { wsId: string }) {
                 picked={picked}
                 viewer={viewer}
                 actions={actions}
-                onClear={() => setChecked(new Set())}
+                onClear={clearChecked}
               />
             </div>
-            {selected && <DetailPane pr={selected} viewer={viewer} onClose={() => select(null)} />}
+            {/* Keyed by PR so picker and pending mutation state stay with their PR. */}
+            {selected && (
+              <DetailPane key={prKey(selected)} pr={selected} viewer={viewer} onClose={closeDetail} />
+            )}
           </div>
         </>
       )}

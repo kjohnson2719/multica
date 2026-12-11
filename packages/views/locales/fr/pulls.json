@@ -19,7 +19,9 @@
     "close_details": "Fermer les détails",
     "loading": "Chargement des pull requests",
     "load_failed": "Impossible de charger les pull requests",
-    "retry": "Réessayer"
+    "retry": "Réessayer",
+    "connect_title": "Connectez GitHub pour voir vos pull requests",
+    "connect_hint": "À traiter, Les miennes et Revue demandée suivent votre identifiant GitHub."
   },
   "views": {
     "needs": "À traiter",

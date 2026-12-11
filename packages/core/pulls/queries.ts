@@ -10,11 +10,17 @@ export const pullsKeys = {
   views: (wsId: string) => [...pullsKeys.all(wsId), "views"] as const,
 };
 
-export const pullsListOptions = (wsId: string) =>
+/** How often the list refetches while the server reports a sync pending. */
+export const PENDING_POLL_MS = 5000;
+
+export const pullsListOptions =(wsId: string) =>
   queryOptions({
     queryKey: pullsKeys.list(wsId),
     queryFn: () => api.listPulls(),
     enabled: !!wsId,
+    // A sync that changes nothing publishes no pr_hub:changed event, so poll
+    // while one is pending to learn when it ends.
+    refetchInterval: (query) => (query.state.data?.pending ? PENDING_POLL_MS : false),
   });
 
 export const pullsInsightsOptions = (wsId: string, repo?: string) =>

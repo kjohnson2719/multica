@@ -19,7 +19,9 @@
     "close_details": "Close details",
     "loading": "Loading pull requests",
     "load_failed": "Couldn't load pull requests",
-    "retry": "Try again"
+    "retry": "Try again",
+    "connect_title": "Connect GitHub to see your pull requests",
+    "connect_hint": "Needs you, Mine and Review requested follow your GitHub login."
   },
   "views": {
     "needs": "Needs you",

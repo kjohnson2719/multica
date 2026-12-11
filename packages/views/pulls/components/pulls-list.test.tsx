@@ -23,6 +23,7 @@ vi.mock("@multica/core/paths", async (importOriginal) => ({
   useCurrentWorkspace: () => ({ id: "ws" }),
   useWorkspacePaths: () => ({
     pulls: () => "/ws/pulls",
+    settings: () => "/ws/settings",
     issueDetail: (ref: string) => `/ws/issues/${ref}`,
   }),
 }));
@@ -252,6 +253,82 @@ describe("PullsPage list", () => {
     fireEvent.keyDown(list, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("toolbar")).toBeNull());
     expect(screen.getByRole("complementary")).toBeInTheDocument();
+  });
+
+  it("Esc that clears the checked rows also drops the shift-click anchor", async () => {
+    mount("/ws/pulls?view=everyone&group=none");
+    await screen.findByText("Ready");
+    const titles = rowTitles();
+    fireEvent.click(checkboxOf(titles[0]!));
+    fireEvent.keyDown(screen.getByRole("list"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("toolbar")).toBeNull());
+    // With no anchor left, a shift-click checks only its own row.
+    fireEvent.click(checkboxOf(titles[2]!), { shiftKey: true });
+    expect(titles.slice(0, 3).map((title) => checkboxOf(title).getAttribute("aria-checked"))).toEqual([
+      "false",
+      "false",
+      "true",
+    ]);
+  });
+
+  it.each([
+    ["the close button", () => fireEvent.click(screen.getByRole("button", { name: "Close details" }))],
+    [
+      "Esc inside the pane",
+      () => fireEvent.keyDown(screen.getByRole("button", { name: "Close details" }), { key: "Escape" }),
+    ],
+  ])("closing the detail with %s returns focus to the list", async (_, close) => {
+    mount("/ws/pulls?view=everyone&group=none&pr=acme%2Fapi%232");
+    await screen.findByText("Ready");
+    screen.getByRole("button", { name: "Close details" }).focus();
+    close();
+    expect(screen.queryByRole("complementary")).toBeNull();
+    const list = screen.getByRole("group", { name: "Pull requests" });
+    expect(document.activeElement).toBe(list);
+    // The list's keys keep working from where focus landed.
+    fireEvent.keyDown(document.activeElement!, { key: "j" });
+    expect(
+      screen.getAllByRole("listitem").filter((row) => row.getAttribute("aria-current") === "true"),
+    ).toHaveLength(1);
+  });
+
+  it("the detail pane starts fresh for each PR", async () => {
+    respond({
+      items: [
+        pr({ number: 11, title: "First", updated_at: iso(1) }),
+        pr({ number: 12, title: "Second", updated_at: iso(2) }),
+      ],
+    });
+    mount("/ws/pulls?view=everyone&group=none&pr=acme%2Fapi%2311");
+    await screen.findByText("Second");
+    const pane = screen.getByRole("complementary");
+    fireEvent.click(within(pane).getByRole("button", { name: "Ask for a first-pass review" }));
+    await screen.findByPlaceholderText("Search agents");
+    fireEvent.keyDown(screen.getByRole("group", { name: "Pull requests" }), { key: "j" });
+    await waitFor(() => expect(screen.getByRole("complementary")).toHaveTextContent("Second"));
+    expect(screen.queryByPlaceholderText("Search agents")).toBeNull();
+  });
+
+  it.each(["needs", "mine", "review"])(
+    "asks to connect GitHub in %s when the viewer has no GitHub login",
+    async (view) => {
+      respond({ viewer_login: null });
+      mount(`/ws/pulls?view=${view}`);
+      expect(await screen.findByText("Connect GitHub to see your pull requests")).toBeInTheDocument();
+      expect(screen.getByText("Connect GitHub").closest("a")).toHaveAttribute(
+        "href",
+        "/ws/settings?tab=profile",
+      );
+      expect(screen.queryByText("Nothing is waiting on you.")).toBeNull();
+      expect(screen.queryByText("No open pull requests match.")).toBeNull();
+    },
+  );
+
+  it("lists everyone's PRs without a GitHub login", async () => {
+    respond({ viewer_login: null });
+    mount("/ws/pulls?view=everyone");
+    expect(await screen.findByText("Ready")).toBeInTheDocument();
+    expect(screen.queryByText("Connect GitHub to see your pull requests")).toBeNull();
   });
 
   it("row menu scopes the list to the row's repo", async () => {

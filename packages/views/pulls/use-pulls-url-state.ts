@@ -32,6 +32,15 @@ function parse(params: URLSearchParams): PullsUrlState {
   };
 }
 
+/** What a view switch resets the filters to; the repo scope is kept. */
+const VIEW_DEFAULTS: Omit<PullsUrlState, "view" | "repo"> = {
+  author: null,
+  status: null,
+  issue: null,
+  q: "",
+  group: DEFAULT_GROUP,
+};
+
 const OWNED = ["view", "repo", "author", "status", "issue", "q", "group"];
 
 /** Writes the owned params over `base`, leaving every other param as it was. */
@@ -50,9 +59,10 @@ function serialize(state: PullsUrlState, base: URLSearchParams): string {
 
 /**
  * The hub's view state lives in the URL, so it is per tab and bookmarkable.
- * Defaults are omitted from links. Switching view keeps the repo scope but
- * drops the status filter (unless the patch sets it) and closes the selected
- * PR (`pr`). Params the hub does not own are preserved.
+ * Defaults are omitted from links. Switching view (to or from a saved view
+ * included) keeps the repo scope but resets every other filter (author,
+ * status, issue, search, grouping) unless the patch sets it, and closes the
+ * selected PR (`pr`). Params the hub does not own are preserved.
  */
 export function usePullsUrlState() {
   const { searchParams, replace } = useNavigation();
@@ -61,9 +71,10 @@ export function usePullsUrlState() {
 
   const hrefFor = useCallback(
     (patch: Partial<PullsUrlState>): string => {
-      const next: PullsUrlState = { ...state, ...patch };
       const switching = patch.view !== undefined && patch.view !== state.view;
-      if (switching && !("status" in patch)) next.status = null;
+      const next: PullsUrlState = switching
+        ? { ...VIEW_DEFAULTS, view: state.view, repo: state.repo, ...patch }
+        : { ...state, ...patch };
       const kept = new URLSearchParams(searchParams);
       if (switching) kept.delete("pr");
       const query = serialize(next, kept);

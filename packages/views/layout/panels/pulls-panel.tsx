@@ -30,6 +30,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@multica/ui/components/ui/dropdown-menu";
+import { useFeatureEnabled } from "@multica/core/config";
+import { PR_HUB_FLAG } from "@multica/core/feature-flags/keys";
 import { useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
 import { useCurrentMember } from "@multica/core/permissions";
 import { inView, matches, type PullFilters } from "@multica/core/pulls/logic";
@@ -302,11 +304,24 @@ function RepoRow({
 const TEXT_BUTTON_CLASS =
   "rounded-nav-item px-3 py-1 text-left text-caption text-muted-foreground outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring";
 
+/**
+ * The Pull requests panel. Like the page, it fetches nothing with the hub flag
+ * off, for a guest, or before the viewer's membership is known; it then shows
+ * only its header.
+ */
 export function PullsPanel() {
+  const { t } = useT("layout");
+  const wsId = useCurrentWorkspace()?.id ?? "";
+  const enabled = useFeatureEnabled(PR_HUB_FLAG, false);
+  const { role, isLoading } = useCurrentMember(wsId);
+  if (enabled && !isLoading && role !== "guest") return <PullsPanelContent wsId={wsId} />;
+  return <PanelHeader title={t(($) => $.nav.pulls)} />;
+}
+
+function PullsPanelContent({ wsId }: { wsId: string }) {
   const { t } = useT("layout");
   const { t: tp } = useT("pulls");
   const p = useWorkspacePaths();
-  const wsId = useCurrentWorkspace()?.id ?? "";
   const { state, set, hrefFor } = usePullsUrlState();
   const { role, userId } = useCurrentMember(wsId);
   const isAdmin = role === "owner" || role === "admin";

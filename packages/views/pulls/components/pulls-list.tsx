@@ -8,6 +8,7 @@ import {
   useState,
   type KeyboardEvent,
   type MouseEvent,
+  type Ref,
 } from "react";
 import { BookOpen, ChevronRight, CircleCheck, Search } from "@multica/ui/icons";
 import { cn } from "@multica/ui/lib/utils";
@@ -139,6 +140,8 @@ export interface PullsListProps {
   anchor: string | null;
   onShowRepo: (repo: string) => void;
   onShowAuthor: (author: string) => void;
+  /** The focusable list container, so the page can return focus to it. */
+  listRef?: Ref<HTMLDivElement>;
 }
 
 export function PullsList({
@@ -156,6 +159,7 @@ export function PullsList({
   anchor,
   onShowRepo,
   onShowAuthor,
+  listRef,
 }: PullsListProps) {
   const { t } = useT("pulls");
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -284,6 +288,7 @@ export function PullsList({
     // listbox options with aria-selected: an option may not hold the row's
     // checkbox and issue link.
     <div
+      ref={listRef}
       role="group"
       tabIndex={0}
       aria-label={t(($) => $.page.title)}

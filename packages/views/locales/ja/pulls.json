@@ -18,7 +18,9 @@
     "close_details": "詳細を閉じる",
     "loading": "プルリクエストを読み込み中",
     "load_failed": "プルリクエストを読み込めませんでした",
-    "retry": "再試行"
+    "retry": "再試行",
+    "connect_title": "GitHub を接続して自分の PR を表示",
+    "connect_hint": "「要対応」「自分の」「レビュー依頼」は GitHub のログインに基づきます。"
   },
   "views": {
     "needs": "要対応",

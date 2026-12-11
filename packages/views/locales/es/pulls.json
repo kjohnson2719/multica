@@ -19,7 +19,9 @@
     "close_details": "Cerrar detalles",
     "loading": "Cargando pull requests",
     "load_failed": "No se pudieron cargar los pull requests",
-    "retry": "Reintentar"
+    "retry": "Reintentar",
+    "connect_title": "Conecta GitHub para ver tus pull requests",
+    "connect_hint": "Te esperan, Mis PRs y Revisión solicitada siguen tu usuario de GitHub."
   },
   "views": {
     "needs": "Te esperan",

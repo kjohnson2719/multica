@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
+import { configStore } from "@multica/core/config";
+import { PR_HUB_FLAG } from "@multica/core/feature-flags/keys";
 import type { PullItem } from "@multica/core/types";
 import { NavigationProvider, type NavigationAdapter } from "../../navigation";
 import { renderWithI18n } from "../../test/i18n";
@@ -27,9 +29,14 @@ vi.mock("@multica/core/paths", () => ({
   }),
 }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws" }));
-const member = vi.hoisted(() => ({ role: "member" as string | null }));
+const member = vi.hoisted(() => ({ role: "member" as string | null, loading: false }));
 vi.mock("@multica/core/permissions", () => ({
-  useCurrentMember: () => ({ userId: "u1", role: member.role, member: null, isLoading: false }),
+  useCurrentMember: () => ({
+    userId: "u1",
+    role: member.loading ? null : member.role,
+    member: null,
+    isLoading: member.loading,
+  }),
 }));
 
 function pr(overrides: Partial<PullItem>): PullItem {
@@ -123,6 +130,9 @@ function mount(path = "/ws/pulls", push = vi.fn(), replace = vi.fn()) {
 
 beforeEach(() => {
   member.role = "member";
+  member.loading = false;
+  configStore.getState().setFeatureFlags({ [PR_HUB_FLAG]: true });
+  vi.mocked(api.listPulls).mockClear();
   respond("octocat");
   vi.mocked(api.listPullsViews).mockReset().mockResolvedValue([]);
   vi.mocked(api.listPullsHiddenRepos).mockReset().mockResolvedValue([]);
@@ -130,6 +140,20 @@ beforeEach(() => {
 });
 
 describe("PullsPanel", () => {
+  it.each([
+    ["the hub is off", () => configStore.getState().setFeatureFlags({ [PR_HUB_FLAG]: false })],
+    ["the viewer is a guest", () => (member.role = "guest")],
+    ["membership is still loading", () => (member.loading = true)],
+  ])("shows only its header and fetches nothing when %s", async (_, setup) => {
+    setup();
+    mount();
+    expect(screen.getByRole("heading", { name: "Pull requests" })).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(api.listPulls).not.toHaveBeenCalled();
+    expect(api.listPullsViews).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link", { name: /^Needs you/ })).toBeNull();
+  });
+
   it("renders views with counts", async () => {
     mount();
     const needs = await screen.findByRole("link", { name: /^Needs you/ });
@@ -305,6 +329,24 @@ describe("PullsPanel", () => {
       expect(screen.getByRole("link", { name: /^Mine/ })).toHaveAttribute(
         "href",
         "/ws/pulls?view=mine&repo=acme%2Fapi",
+      );
+    });
+
+    it("leaving a saved view resets its filters but keeps the repo scope", async () => {
+      vi.mocked(api.listPullsViews).mockResolvedValue([OWN_VIEW]);
+      mount(
+        "/ws/pulls?view=v-own&repo=acme%2Fweb&author=octocat&status=ci_failing&issue=unlinked&q=fix&group=repo&pr=acme%2Fweb%233",
+      );
+      const mine = await screen.findByRole("link", { name: /^Mine/ });
+      expect(mine).toHaveAttribute("href", "/ws/pulls?view=mine&repo=acme%2Fweb");
+      expect(screen.getByRole("link", { name: /^Opened by agents/ })).toHaveAttribute(
+        "href",
+        "/ws/pulls?view=agents&repo=acme%2Fweb",
+      );
+      // A filter change within the view keeps the other filters.
+      expect(await screen.findByRole("link", { name: /^acme\/api/ })).toHaveAttribute(
+        "href",
+        "/ws/pulls?pr=acme%2Fweb%233&view=v-own&repo=acme%2Fapi&author=octocat&status=ci_failing&issue=unlinked&q=fix&group=repo",
       );
     });
   });

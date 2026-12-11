@@ -18,7 +18,9 @@
     "close_details": "關閉詳情",
     "loading": "正在載入拉取請求",
     "load_failed": "無法載入拉取請求",
-    "retry": "重試"
+    "retry": "重試",
+    "connect_title": "連結 GitHub 以檢視你的 PR",
+    "connect_hint": "「待你處理」「我的」和「請求審查」依據你的 GitHub 帳號。"
   },
   "views": {
     "needs": "待你處理",

@@ -18,7 +18,9 @@
     "close_details": "关闭详情",
     "loading": "正在加载拉取请求",
     "load_failed": "无法加载拉取请求",
-    "retry": "重试"
+    "retry": "重试",
+    "connect_title": "连接 GitHub 以查看你的 PR",
+    "connect_hint": "待你处理、我的和请求评审这几个视图依据你的 GitHub 账号。"
   },
   "views": {
     "needs": "待你处理",
