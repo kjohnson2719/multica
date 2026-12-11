@@ -594,12 +594,12 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 		}
 	}
 
-	if !opts.AssignedAgentRunFireAt.IsZero() && s.shouldEnqueueAgentTaskWithQueries(ctx, qtx, issue) {
+	if !opts.AssignedAgentRunFireAt.IsZero() && s.shouldEnqueueAgentTaskWithQueries(ctx, qtx, issue, createActor(issue, p.CreatorType)) {
 		// The issue must never become visible without its media-gated assigned
 		// task. Inserting both rows through qtx makes the unique-index winner
 		// deterministic: any observer that can discover the committed issue also
 		// sees the inert deferred task and must merge into it.
-		assignedTask, err = s.TaskService.createDeferredChannelIssueTaskWithQueries(ctx, qtx, issue, opts.AssignedAgentRunFireAt)
+		assignedTask, err = s.TaskService.createDeferredChannelIssueTaskWithQueries(ctx, qtx, issue, opts.AssignedAgentRunFireAt, createActor(issue, p.CreatorType))
 		if err != nil {
 			return IssueCreateResult{}, fmt.Errorf("create deferred channel issue task: %w", err)
 		}
@@ -632,7 +632,7 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 					"task_id", util.UUIDToString(assignedTask.ID),
 					"error", err)
 			}
-		} else if s.shouldEnqueueSquadLeaderOnAssign(ctx, issue) {
+		} else if s.shouldEnqueueSquadLeaderOnAssign(ctx, issue, createActor(issue, p.CreatorType)) {
 			// AssignedAgentRunFireAt currently belongs to channel /issue, which
 			// always resolves an agent assignee. Preserve the ordinary squad path
 			// for any future caller that supplies the option with a squad.
@@ -972,7 +972,8 @@ func (s *IssueService) maybeEnqueueOnAssign(ctx context.Context, issue db.Issue,
 	if issue.TriageState.Valid || issuestatus.Effective(ctx, s.Queries, issue.WorkspaceID, issue.Status) == "backlog" {
 		return pgtype.UUID{}
 	}
-	verdict, admitted := agentAssigneeVerdict(ctx, s.runtimeLookup(s.Queries), issue)
+	actor := createActor(issue, creatorType)
+	verdict, admitted := agentAssigneeVerdict(ctx, s.runtimeLookup(s.Queries), issue, actor)
 	if !admitted && RuntimeBlockedNeedsNotice(verdict.Reason) {
 		// Assignment has no response the assigner reads for this outcome, so the
 		// refusal explains itself on the issue instead of vanishing (MUL-6164).
@@ -985,9 +986,9 @@ func (s *IssueService) maybeEnqueueOnAssign(ctx context.Context, issue db.Issue,
 		var task db.AgentTaskQueue
 		var err error
 		if agentRunFireAt.IsZero() {
-			task, err = s.TaskService.EnqueueTaskForIssue(ctx, issue)
+			task, err = s.TaskService.EnqueueTaskForIssueByActor(ctx, issue, actor)
 		} else {
-			task, err = s.TaskService.EnqueueDeferredChannelIssueTask(ctx, issue, agentRunFireAt)
+			task, err = s.TaskService.EnqueueDeferredChannelIssueTaskByActor(ctx, issue, agentRunFireAt, actor)
 		}
 		if err != nil {
 			slog.Warn("enqueue agent task on create failed",
@@ -997,10 +998,24 @@ func (s *IssueService) maybeEnqueueOnAssign(ctx context.Context, issue db.Issue,
 			return task.ID
 		}
 	}
-	if s.shouldEnqueueSquadLeaderOnAssign(ctx, issue) {
+	if s.shouldEnqueueSquadLeaderOnAssign(ctx, issue, actor) {
 		s.enqueueSquadLeaderTask(ctx, issue, pgtype.UUID{}, creatorType, actorID)
 	}
 	return pgtype.UUID{}
+}
+
+// createActor is the member whose create (with an assignee) starts the issue's
+// run: the issue's member creator. It is invalid for an agent or system
+// creator and for an autopilot issue, whose run belongs to its trigger. The
+// enqueue attributes the run to this member exactly as the creator fallback
+// would, plus HumanAction, so a pooled agent may use their personal machine;
+// admission passes the same member so both count the same machine.
+func createActor(issue db.Issue, creatorType string) pgtype.UUID {
+	if creatorType != "member" || issue.CreatorType != "member" ||
+		(issue.OriginType.Valid && issue.OriginType.String == "autopilot") {
+		return pgtype.UUID{}
+	}
+	return issue.CreatorID
 }
 
 // shouldEnqueueAgentTaskWithQueries returns true when an issue create should
@@ -1009,7 +1024,7 @@ func (s *IssueService) maybeEnqueueOnAssign(ctx context.Context, issue db.Issue,
 // path does the same test through agentAssigneeVerdict, which also tells it
 // WHY a refusal happened; this one runs inside the create transaction, where
 // there is nothing to tell anyone yet.
-func (s *IssueService) shouldEnqueueAgentTaskWithQueries(ctx context.Context, q *db.Queries, issue db.Issue) bool {
+func (s *IssueService) shouldEnqueueAgentTaskWithQueries(ctx context.Context, q *db.Queries, issue db.Issue, actor pgtype.UUID) bool {
 	// Resolved through q, not s.Queries: this runs inside the create
 	// transaction and must see the same snapshot as the rest of it. (MUL-6243)
 	// That snapshot is also the only place a just-created Triage issue is
@@ -1021,11 +1036,11 @@ func (s *IssueService) shouldEnqueueAgentTaskWithQueries(ctx context.Context, q 
 	if err != nil || blocked {
 		return false
 	}
-	return isAgentAssigneeReadyWithQueries(ctx, s.runtimeLookup(q), issue)
+	return isAgentAssigneeReadyWithQueries(ctx, s.runtimeLookup(q), issue, actor)
 }
 
-func isAgentAssigneeReadyWithQueries(ctx context.Context, lookup RuntimeLookup, issue db.Issue) bool {
-	_, ok := agentAssigneeVerdict(ctx, lookup, issue)
+func isAgentAssigneeReadyWithQueries(ctx context.Context, lookup RuntimeLookup, issue db.Issue, actor pgtype.UUID) bool {
+	_, ok := agentAssigneeVerdict(ctx, lookup, issue, actor)
 	return ok
 }
 
@@ -1035,7 +1050,7 @@ func isAgentAssigneeReadyWithQueries(ctx context.Context, lookup RuntimeLookup, 
 //
 // Only a BLOCKED verdict stops the enqueue. A merely offline machine still
 // queues: that work runs when the laptop comes back, and people rely on it.
-func agentAssigneeVerdict(ctx context.Context, lookup RuntimeLookup, issue db.Issue) (AgentVerdict, bool) {
+func agentAssigneeVerdict(ctx context.Context, lookup RuntimeLookup, issue db.Issue, actor pgtype.UUID) (AgentVerdict, bool) {
 	if !issue.AssigneeType.Valid || issue.AssigneeType.String != "agent" || !issue.AssigneeID.Valid {
 		return AgentVerdict{}, false
 	}
@@ -1043,26 +1058,25 @@ func agentAssigneeVerdict(ctx context.Context, lookup RuntimeLookup, issue db.Is
 	if err != nil {
 		return AgentVerdict{}, false
 	}
-	verdict, err := AgentReadinessFor(ctx, lookup, agent, issuePoolOriginator(ctx, lookup.Queries, issue, agent))
+	verdict, err := AgentReadinessFor(ctx, lookup, agent, issuePoolOriginator(ctx, lookup.Queries, issue, agent, actor))
 	if err != nil {
 		return AgentVerdict{}, false
 	}
 	return verdict, !verdict.Blocked()
 }
 
-// issuePoolOriginator is the pool originator an actorless issue enqueue
-// (EnqueueTaskForIssue, EnqueueTaskForSquadLeader) places agent's run with, so
-// admission and placement count the same personal machine. It reads nothing
-// for a bound agent.
-func issuePoolOriginator(ctx context.Context, q *db.Queries, issue db.Issue, agent db.Agent) pgtype.UUID {
+// issuePoolOriginator is the pool originator an issue enqueue by actor (invalid
+// for none) places agent's run with, so admission and placement count the
+// same personal machine. It reads nothing for a bound agent.
+func issuePoolOriginator(ctx context.Context, q *db.Queries, issue db.Issue, agent db.Agent, actor pgtype.UUID) pgtype.UUID {
 	if agent.PlacementMode != "pooled" {
 		return pgtype.UUID{}
 	}
-	attr := (&TaskService{Queries: q}).attributionForIssueTask(ctx, issue, pgtype.UUID{}, attribution.SourceCommentSource, pgtype.UUID{})
+	attr := (&TaskService{Queries: q}).attributionForIssueTask(ctx, issue, pgtype.UUID{}, attribution.SourceCommentSource, actor)
 	return PoolOriginator(attr)
 }
 
-func (s *IssueService) shouldEnqueueSquadLeaderOnAssign(ctx context.Context, issue db.Issue) bool {
+func (s *IssueService) shouldEnqueueSquadLeaderOnAssign(ctx context.Context, issue db.Issue, actor pgtype.UUID) bool {
 	if issue.TriageState.Valid || issuestatus.Effective(ctx, s.Queries, issue.WorkspaceID, issue.Status) == "backlog" {
 		return false
 	}
@@ -1070,10 +1084,10 @@ func (s *IssueService) shouldEnqueueSquadLeaderOnAssign(ctx context.Context, iss
 	if err != nil || blocked {
 		return false
 	}
-	return s.isSquadLeaderReady(ctx, issue)
+	return s.isSquadLeaderReady(ctx, issue, actor)
 }
 
-func (s *IssueService) isSquadLeaderReady(ctx context.Context, issue db.Issue) bool {
+func (s *IssueService) isSquadLeaderReady(ctx context.Context, issue db.Issue, actor pgtype.UUID) bool {
 	if !issue.AssigneeType.Valid || issue.AssigneeType.String != "squad" || !issue.AssigneeID.Valid {
 		return false
 	}
@@ -1088,7 +1102,7 @@ func (s *IssueService) isSquadLeaderReady(ctx context.Context, issue db.Issue) b
 	if err != nil {
 		return false
 	}
-	verdict, err := AgentReadinessFor(ctx, s.runtimeLookup(s.Queries), agent, issuePoolOriginator(ctx, s.Queries, issue, agent))
+	verdict, err := AgentReadinessFor(ctx, s.runtimeLookup(s.Queries), agent, issuePoolOriginator(ctx, s.Queries, issue, agent, actor))
 	if err != nil {
 		return false
 	}
@@ -1112,7 +1126,13 @@ func (s *IssueService) enqueueSquadLeaderTask(ctx context.Context, issue db.Issu
 	if err != nil || hasPending {
 		return
 	}
-	if _, err := s.TaskService.EnqueueTaskForSquadLeader(ctx, issue, squad.LeaderID, squad.ID, triggerCommentID, OriginDerived); err != nil {
+	if actor := createActor(issue, authorType); !triggerCommentID.Valid && actor.Valid {
+		// The creating member is the run's direct human (see createActor).
+		_, err = s.TaskService.EnqueueTaskForSquadLeaderByActor(ctx, issue, squad.LeaderID, squad.ID, actor)
+	} else {
+		_, err = s.TaskService.EnqueueTaskForSquadLeader(ctx, issue, squad.LeaderID, squad.ID, triggerCommentID, OriginDerived)
+	}
+	if err != nil {
 		slog.Warn("enqueue squad leader task on create failed",
 			"issue_id", util.UUIDToString(issue.ID),
 			"squad_id", util.UUIDToString(squad.ID),

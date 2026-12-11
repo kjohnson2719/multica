@@ -78,11 +78,12 @@ type PlacementDecision struct {
 
 // PoolOriginator is the human whose personal pool machine may run a task with
 // this attribution: the attributed user when the run is their own direct
-// action, and nobody otherwise. Schedules, webhooks and agent delegation
-// resolve a human for authority and accountability, but nobody started the
-// run, so it goes to team servers only.
+// action (direct_human and HumanAction), and nobody otherwise. Schedules,
+// webhooks, agent delegation and the issue-creator fallback resolve a human for
+// authority and accountability, but nobody started the run, so it goes to team
+// servers only.
 func PoolOriginator(attr attribution.Result) pgtype.UUID {
-	if attr.Source != attribution.SourceDirectHuman {
+	if attr.Source != attribution.SourceDirectHuman || !attr.HumanAction {
 		return pgtype.UUID{}
 	}
 	return attr.UserID

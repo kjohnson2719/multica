@@ -45,8 +45,8 @@ const (
 //
 // PoolOriginator is the member whose write this is, when a member made it: a
 // pooled leader's readiness then counts that member's personal machine, as
-// placement of their run does (PoolOriginator). Invalid falls back to the
-// issue's own attribution.
+// placement of their run does (PoolOriginator). Invalid means no member acted,
+// so only team servers count.
 type IssueTriggerProbe struct {
 	CanAccessAgent               func(agent db.Agent) bool
 	IsSelfLoop                   func(targetAgentID pgtype.UUID) bool
@@ -227,11 +227,9 @@ func (s *IssueService) WillEnqueueRun(ctx context.Context, in IssueTriggerInput,
 		if !canAccess(leader) {
 			return declineRun(dispatch.ReasonInvocationNotAllowed)
 		}
-		originator := probe.PoolOriginator
-		if !originator.Valid {
-			originator = issuePoolOriginator(ctx, s.Queries, issue, leader)
-		}
-		verdict, err := AgentReadinessFor(ctx, s.runtimeLookup(s.Queries), leader, originator)
+		// The write's member actor runs the leader as a direct human; with
+		// none, the run has no pool originator (team servers only).
+		verdict, err := AgentReadinessFor(ctx, s.runtimeLookup(s.Queries), leader, issuePoolOriginator(ctx, s.Queries, issue, leader, probe.PoolOriginator))
 		if err != nil {
 			return declineRun(dispatch.ReasonInternalError)
 		}

@@ -145,12 +145,40 @@ func TestPooledAssignAdmissionCountsAssignersMachine(t *testing.T) {
 	agentID := p.pooledAgent(t, "pooled assigned on create")
 	issueID := p.fx.Issue(t, "assigned on create", testutil.Cols{"assignee_type": "agent", "assignee_id": agentID})
 
+	// The member created the issue with this assignee: Create passes the
+	// member creator through as the acting human.
 	issues := NewIssueService(p.q, p.pool, events.New(), nil, p.svc)
 	taskID := issues.maybeEnqueueOnAssign(ctx, p.issueRow(t, issueID), "member", p.userID, time.Time{})
 	if !taskID.Valid {
 		t.Fatal("assignment was refused; the assigner's own machine is eligible")
 	}
 	p.assertPlaced(t, taskID, mine, PlacementPersonal)
+	if got := p.poolOriginatorOf(t, taskID); got != p.userID {
+		t.Errorf("pool_originator = %q, want the creating member %s", got, p.userID)
+	}
+}
+
+func TestPooledActorlessEnqueueOnMemberIssueIsTeamOnly(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	team := p.poolRuntime(t, "team server", "team")
+	// The issue's creator has an online personal machine, but nobody acted:
+	// the run is attributed to the creator only as a fallback.
+	p.personalRuntime(t, "creator laptop", "laptop")
+	agentID := p.pooledAgent(t, "pooled actorless agent")
+	issueID := p.fx.Issue(t, "actorless issue", testutil.Cols{"assignee_type": "agent", "assignee_id": agentID})
+
+	task, err := p.svc.EnqueueTaskForIssue(ctx, p.issueRow(t, issueID))
+	if err != nil {
+		t.Fatalf("EnqueueTaskForIssue: %v", err)
+	}
+	if task.OriginatorUserID != util.MustParseUUID(p.userID) || task.OriginatorSource.String != "direct_human" {
+		t.Fatalf("fixture: originator=%v source=%q, want the creator fallback", task.OriginatorUserID, task.OriginatorSource.String)
+	}
+	p.assertPlaced(t, task.ID, team, PlacementTeam)
+	if got := p.poolOriginatorOf(t, task.ID); got != "" {
+		t.Errorf("pool_originator = %q, want none", got)
+	}
 }
 
 // assertPlaced checks that taskID was queued on wantRuntime with placement rule
