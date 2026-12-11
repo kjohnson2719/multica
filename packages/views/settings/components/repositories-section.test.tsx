@@ -415,14 +415,15 @@ describe("RepositoriesSection", () => {
 
     await openAddMenu(user);
     await user.click(await screen.findByRole("menuitem", { name: /Choose from GitHub/ }));
+    // Select all, then the already-added repository, then the new one.
     const checkboxes = await screen.findAllByRole("checkbox");
-    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes).toHaveLength(3);
     expect(
-      checkboxes[0]!.hasAttribute("disabled") ||
-        checkboxes[0]!.getAttribute("aria-disabled") === "true",
+      checkboxes[1]!.hasAttribute("disabled") ||
+        checkboxes[1]!.getAttribute("aria-disabled") === "true",
     ).toBe(true);
 
-    await user.click(checkboxes[1]!);
+    await user.click(checkboxes[2]!);
     await user.click(screen.getByRole("button", { name: "Add 1 repository" }));
 
     await waitFor(() => {
@@ -473,7 +474,9 @@ describe("RepositoriesSection", () => {
     } else {
       expect(checkbox).not.toBeChecked();
     }
-    expect(screen.getByRole("checkbox", { name: /new-org\/archived/ })).not.toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: /new-org\/archived/ })).toBeNull();
+    await user.click(screen.getByRole("checkbox", { name: "Select all" }));
+    expect(checkbox).toBeChecked();
     expect(mockNavReplace).toHaveBeenCalledWith("/acme/settings?tab=code");
   });
 

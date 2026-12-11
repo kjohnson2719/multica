@@ -1352,7 +1352,7 @@
     "github_empty": "이 설치에서 접근 가능한 저장소가 없습니다.",
     "github_no_search_results": "불러온 저장소 중 검색 결과가 없습니다.",
     "github_private": "비공개",
-    "github_archived": "보관됨",
+    "github_select_all": "모두 선택",
     "github_added": "추가됨",
     "github_load_more": "더 불러오기",
     "github_selected_count": "{{count}}개 선택",

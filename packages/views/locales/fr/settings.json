@@ -1527,7 +1527,7 @@
     "github_empty": "Cette installation n'a aucun dépôt accessible.",
     "github_no_search_results": "Aucun dépôt chargé ne correspond à cette recherche.",
     "github_private": "Privé",
-    "github_archived": "Archivé",
+    "github_select_all": "Tout sélectionner",
     "github_added": "Ajouté",
     "github_load_more": "Charger plus",
     "github_selected_count": "{{count}} sélectionnés",

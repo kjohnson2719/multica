@@ -1527,7 +1527,7 @@
     "github_empty": "Esta instalação não tem repositórios acessíveis.",
     "github_no_search_results": "Nenhum repositório carregado corresponde a esta busca.",
     "github_private": "Privado",
-    "github_archived": "Arquivado",
+    "github_select_all": "Selecionar tudo",
     "github_added": "Adicionado",
     "github_load_more": "Carregar mais",
     "github_selected_count": "{{count}} selecionado(s)",
