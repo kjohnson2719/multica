@@ -2418,6 +2418,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			// by the workspace middleware as these paths are not allowlisted.
 			r.With(h.RequirePRHub).Route("/api/pull-requests", func(r chi.Router) {
 				r.Get("/", h.ListPullRequests)
+				r.Get("/insights", h.GetPullRequestInsights)
+				r.Post("/refresh", h.RefreshPullRequests)
 			})
 
 			// External Multica MCP call logs (member's own invocations in this workspace, MUL-10961).

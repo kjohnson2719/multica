@@ -836,3 +836,29 @@ func TestRequestSweepIfStaleHonoursRecentFullSync(t *testing.T) {
 		t.Fatal("sweep queued")
 	}
 }
+
+func TestRequestSweepIgnoresFreshness(t *testing.T) {
+	q, pool := newTestQueries(t)
+	inst := randomInstallationID()
+	ws := bindInstallation(t, pool, inst)
+	ctx := context.Background()
+	seedOpen(t, q, ws, inst, "acme/api", 1)
+	if err := q.UpsertPRHubSyncState(ctx, db.UpsertPRHubSyncStateParams{
+		InstallationID: inst, LastFullSyncAt: ts(time.Now()),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, client := newFakeGitHub(t)
+	m := NewManager(client, q, nil)
+	if m.RequestSweepIfStale(ctx, ws) {
+		t.Fatal("fresh workspace reported a pending sync")
+	}
+	if !m.RequestSweep(ctx, ws) {
+		t.Fatal("RequestSweep did not report a pending sweep")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.queued[job{kind: jobSweep, installationID: inst}] {
+		t.Fatal("sweep not queued")
+	}
+}

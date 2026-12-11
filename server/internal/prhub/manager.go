@@ -290,14 +290,9 @@ func (m *Manager) RequestSweepIfStale(ctx context.Context, workspaceID pgtype.UU
 	if !m.Enabled() {
 		return false
 	}
-	installs, err := m.queries.ListGitHubInstallationsByWorkspace(ctx, workspaceID)
-	if err != nil {
-		slog.Warn("prhub: list installations failed", "err", err.Error())
+	ids, ok := m.workspaceInstallations(ctx, workspaceID)
+	if !ok {
 		return false
-	}
-	ids := make([]int64, 0, len(installs))
-	for _, in := range installs {
-		ids = append(ids, in.InstallationID)
 	}
 	newest, err := m.queries.GetPRHubNewestSync(ctx, workspaceID)
 	if err != nil {
@@ -317,6 +312,38 @@ func (m *Manager) RequestSweepIfStale(ctx context.Context, workspaceID pgtype.UU
 		}
 	}
 	return m.busy(ids)
+}
+
+// RequestSweep enqueues a sweep of every installation bound to the workspace
+// regardless of staleness, and reports whether a sync for them is queued or
+// running. It is false when the manager is disabled.
+func (m *Manager) RequestSweep(ctx context.Context, workspaceID pgtype.UUID) (pending bool) {
+	if !m.Enabled() {
+		return false
+	}
+	ids, ok := m.workspaceInstallations(ctx, workspaceID)
+	if !ok {
+		return false
+	}
+	for _, id := range ids {
+		m.enqueue(job{kind: jobSweep, installationID: id})
+	}
+	return m.busy(ids)
+}
+
+// workspaceInstallations lists the workspace's GitHub installation ids; ok is
+// false when the lookup failed.
+func (m *Manager) workspaceInstallations(ctx context.Context, workspaceID pgtype.UUID) (ids []int64, ok bool) {
+	installs, err := m.queries.ListGitHubInstallationsByWorkspace(ctx, workspaceID)
+	if err != nil {
+		slog.Warn("prhub: list installations failed", "err", err.Error())
+		return nil, false
+	}
+	ids = make([]int64, 0, len(installs))
+	for _, in := range installs {
+		ids = append(ids, in.InstallationID)
+	}
+	return ids, true
 }
 
 // busy reports whether any job or repo sync for the installations is pending.

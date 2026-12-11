@@ -358,3 +358,75 @@ func TestAgentBranchNames(t *testing.T) {
 		})
 	}
 }
+
+func TestInsightsEndpointRepoScope(t *testing.T) {
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	seed := func(repo string, number int, state string, createdAgo, mergedAgo time.Duration) {
+		owner, name, _ := strings.Cut(repo, "/")
+		var merged any
+		if mergedAgo > 0 {
+			merged = time.Now().Add(-mergedAgo)
+		}
+		p.f.Exec(t, `INSERT INTO pr_hub_pull_request
+			(workspace_id, installation_id, repo_owner, repo_name, number, node_id, title, url, state,
+			 author_login, author_type, head_ref, head_sha, base_ref, gh_created_at, gh_updated_at, merged_at)
+			VALUES ($1, 1, $2, $3, $4, 'node', 'PR', 'https://github.com/x/y/pull/1', $5,
+			 'octocat', 'User', 'feature', 'abc123', 'main', $6, now(), $7)`,
+			p.ws, owner, name, number, state, time.Now().Add(-createdAgo), merged)
+	}
+	seed("acme/api", 1, "open", 10*24*time.Hour, 0)
+	seed("acme/api", 2, "draft", time.Hour, 0)
+	seed("acme/web", 1, "open", 12*24*time.Hour, 0)
+	seed("acme/web", 2, "open", 13*24*time.Hour, 0)
+
+	get := func(query string) (int, PRHubInsightsResponse) {
+		req := newRequest(http.MethodGet, "/api/pull-requests/insights"+query, nil)
+		req.Header.Set("X-Workspace-ID", p.ws)
+		rec := httptest.NewRecorder()
+		testHandler.GetPullRequestInsights(rec, req)
+		var resp PRHubInsightsResponse
+		if rec.Code == http.StatusOK {
+			if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return rec.Code, resp
+	}
+
+	_, all := get("")
+	if len(all.Weeks) != 8 || all.Headline.Open != 4 || all.Headline.Drafts != 1 || all.Headline.OpenOverWeek != 3 {
+		t.Fatalf("workspace-wide headline = %+v (weeks %d)", all.Headline, len(all.Weeks))
+	}
+	_, api := get("?repo=acme/api")
+	if api.Headline.Open != 2 || api.Headline.Drafts != 1 || api.Headline.OpenOverWeek != 1 {
+		t.Fatalf("acme/api headline = %+v", api.Headline)
+	}
+	_, mixed := get("?repo=ACME/Web")
+	if mixed.Headline.Open != 2 {
+		t.Fatalf("repo filter is not case-insensitive: %+v", mixed.Headline)
+	}
+	for _, bad := range []string{"?repo=acme", "?repo=/api", "?repo=acme/", "?repo=a/b/c"} {
+		if code, _ := get(bad); code != http.StatusBadRequest {
+			t.Fatalf("%s: status %d, want 400", bad, code)
+		}
+	}
+}
+
+func TestRefreshReturns202(t *testing.T) {
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	req := newRequest(http.MethodPost, "/api/pull-requests/refresh", nil)
+	req.Header.Set("X-Workspace-ID", p.ws)
+	rec := httptest.NewRecorder()
+	testHandler.RefreshPullRequests(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status %d, want 202: %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]bool
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	// A disabled manager has nothing to sweep.
+	if pending, ok := body["pending"]; !ok || pending {
+		t.Fatalf("body = %v, want pending:false", body)
+	}
+}

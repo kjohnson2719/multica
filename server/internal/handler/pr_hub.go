@@ -6,8 +6,10 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -310,4 +312,101 @@ func (h *Handler) ListPullRequests(w http.ResponseWriter, r *http.Request) {
 		resp.SyncedAt = &s
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// PRHubWeek is one weekly bucket of the insights response.
+type PRHubWeek struct {
+	WeekStart              time.Time `json:"week_start"`
+	Opened                 int       `json:"opened"`
+	Merged                 int       `json:"merged"`
+	MedianFirstReviewHours *float64  `json:"median_first_review_hours"`
+}
+
+// PRHubHeadline is the summary above the insights chart.
+type PRHubHeadline struct {
+	Open                       int      `json:"open"`
+	Drafts                     int      `json:"drafts"`
+	OpenOverWeek               int      `json:"open_over_week"`
+	MedianFirstReviewHours     *float64 `json:"median_first_review_hours"`
+	PrevMedianFirstReviewHours *float64 `json:"prev_median_first_review_hours"`
+	MergedThisWeek             int      `json:"merged_this_week"`
+	MergedLastWeek             int      `json:"merged_last_week"`
+}
+
+// PRHubInsightsResponse is the body of GET /api/pull-requests/insights.
+type PRHubInsightsResponse struct {
+	Weeks    []PRHubWeek   `json:"weeks"`
+	Headline PRHubHeadline `json:"headline"`
+}
+
+// prHubInsightsWindow is how far back the insights query reaches: the eight
+// weekly buckets plus the part of the current week already elapsed.
+const prHubInsightsWindow = 63 * 24 * time.Hour
+
+// GetPullRequestInsights returns weekly pull request activity for the
+// workspace, optionally scoped to one repo with ?repo=owner/name.
+func (h *Handler) GetPullRequestInsights(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	wsUUID, ok := parseUUIDOrBadRequest(w, h.resolveWorkspaceID(r), "workspace_id")
+	if !ok {
+		return
+	}
+	repo := strings.TrimSpace(r.URL.Query().Get("repo"))
+	owner, name, _ := strings.Cut(repo, "/")
+	if repo != "" && (owner == "" || name == "" || strings.Contains(name, "/")) {
+		writeError(w, http.StatusBadRequest, "repo must be owner/name")
+		return
+	}
+
+	now := time.Now()
+	rows, err := h.Queries.ListPRHubPullRequestsSince(ctx, db.ListPRHubPullRequestsSinceParams{
+		WorkspaceID: wsUUID,
+		Since:       pgtype.Timestamptz{Time: now.Add(-prHubInsightsWindow), Valid: true},
+	})
+	if err != nil {
+		slog.Warn("pr hub insights failed", "step", "pull requests", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to compute insights")
+		return
+	}
+	if repo != "" {
+		rows = slices.DeleteFunc(rows, func(pr db.PrHubPullRequest) bool {
+			return !strings.EqualFold(pr.RepoOwner, owner) || !strings.EqualFold(pr.RepoName, name)
+		})
+	}
+
+	in := prhub.ComputeInsights(rows, now)
+	resp := PRHubInsightsResponse{
+		Weeks: make([]PRHubWeek, 0, len(in.Weeks)),
+		Headline: PRHubHeadline{
+			Open:                       in.Headline.Open,
+			Drafts:                     in.Headline.Drafts,
+			OpenOverWeek:               in.Headline.OpenOverWeek,
+			MedianFirstReviewHours:     in.Headline.MedianFirstReviewHours,
+			PrevMedianFirstReviewHours: in.Headline.PrevMedianFirstReviewHours,
+			MergedThisWeek:             in.Headline.MergedThisWeek,
+			MergedLastWeek:             in.Headline.MergedLastWeek,
+		},
+	}
+	for _, wk := range in.Weeks {
+		resp.Weeks = append(resp.Weeks, PRHubWeek{
+			WeekStart:              wk.WeekStart,
+			Opened:                 wk.Opened,
+			Merged:                 wk.Merged,
+			MedianFirstReviewHours: wk.MedianFirstReviewHours,
+		})
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// RefreshPullRequests enqueues a sweep of the workspace's installations
+// regardless of how fresh the data is. The sync runs in the background and
+// clients refetch on the pr_hub:changed event, so it answers 202 with whether
+// a sync is pending.
+func (h *Handler) RefreshPullRequests(w http.ResponseWriter, r *http.Request) {
+	wsUUID, ok := parseUUIDOrBadRequest(w, h.resolveWorkspaceID(r), "workspace_id")
+	if !ok {
+		return
+	}
+	pending := h.PRHub.RequestSweep(r.Context(), wsUUID)
+	writeJSON(w, http.StatusAccepted, map[string]bool{"pending": pending})
 }
