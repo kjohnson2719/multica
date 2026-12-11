@@ -490,7 +490,7 @@ scored AS MATERIALIZED (
     FROM cand c
     LEFT JOIN machine_load ml ON ml.daemon_id = c.daemon_id
 ),
-busy AS (
+busy AS MATERIALIZED (
     SELECT
         s.task_id, s.agent_id, s.runtime_id, s.issue_id, s.chat_session_id, s.doc_id, s.placement, s.created_at, s.status, s.workspace_id, s.agent_capacity, s.daemon_id, s.runtime_pool_role, s.runtime_capacity, s.rule, s.queued_since, s.pool_originator, s.stranded, s.runtime_online, s.runtime_last_seen, s.machine_capacity, s.still_eligible, s.machine_active,
         CASE
@@ -519,7 +519,7 @@ busy AS (
         END AS full_for_agent
     FROM scored s
 ),
-flagged AS (
+flagged AS MATERIALIZED (
     SELECT
         b.task_id, b.agent_id, b.runtime_id, b.issue_id, b.chat_session_id, b.doc_id, b.placement, b.created_at, b.status, b.workspace_id, b.agent_capacity, b.daemon_id, b.runtime_pool_role, b.runtime_capacity, b.rule, b.queued_since, b.pool_originator, b.stranded, b.runtime_online, b.runtime_last_seen, b.machine_capacity, b.still_eligible, b.machine_active, b.full_for_agent,
         CASE
@@ -651,7 +651,9 @@ type ListPooledQueuedTasksForRebalanceRow struct {
 // tasks at its capacity, the agent's active tasks on the machine at its
 // max_concurrent_tasks, or the runtime's own max_concurrent_tasks reached.
 // The probes for other machines sit behind CASE so they run only for rows
-// that already qualify on their own facts.
+// that already qualify on their own facts. Every CTE is MATERIALIZED so each
+// probe runs once per row even though the flags are both selected and
+// filtered on (an inlined CTE would evaluate them twice).
 //
 // Rows come in task-id order after after_task_id (a keyset cursor the service
 // advances each round and resets at the end), so a task that qualifies but

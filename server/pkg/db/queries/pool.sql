@@ -141,7 +141,9 @@ WHERE t.agent_id = sqlc.arg(agent_id)::uuid
 -- tasks at its capacity, the agent's active tasks on the machine at its
 -- max_concurrent_tasks, or the runtime's own max_concurrent_tasks reached.
 -- The probes for other machines sit behind CASE so they run only for rows
--- that already qualify on their own facts.
+-- that already qualify on their own facts. Every CTE is MATERIALIZED so each
+-- probe runs once per row even though the flags are both selected and
+-- filtered on (an inlined CTE would evaluate them twice).
 --
 -- Rows come in task-id order after after_task_id (a keyset cursor the service
 -- advances each round and resets at the end), so a task that qualifies but
@@ -195,7 +197,7 @@ scored AS MATERIALIZED (
     FROM cand c
     LEFT JOIN machine_load ml ON ml.daemon_id = c.daemon_id
 ),
-busy AS (
+busy AS MATERIALIZED (
     SELECT
         s.*,
         CASE
@@ -224,7 +226,7 @@ busy AS (
         END AS full_for_agent
     FROM scored s
 ),
-flagged AS (
+flagged AS MATERIALIZED (
     SELECT
         b.*,
         CASE
