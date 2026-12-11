@@ -152,6 +152,8 @@
     },
     "pool_role_team_hint": "Anyone's runs of pooled agents will use this machine and its CLI login.",
     "pool_role_machine_hint": "Applies to every runtime you own on this machine.",
+    "pool_role_mixed": "Mixed",
+    "pool_role_mixed_hint": "This machine's runtimes have different roles. Choose one to apply it to all of them.",
     "pool_role_toast_failed": "Failed to update pool role",
     "concurrency_none": "No limit",
     "concurrency_hint": "Max runs at once across all agents on this runtime ({{min}}–{{max}}). Leave empty for no limit.",

@@ -581,6 +581,7 @@ function MachineProperties({
         <RuntimePoolRoleSection
           runtime={poolRole.runtime}
           canEdit={poolRole.canEdit}
+          mixed={poolRole.mixed}
           machineLevel
         />
       ) : null}

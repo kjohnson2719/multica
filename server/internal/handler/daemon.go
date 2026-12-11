@@ -491,6 +491,30 @@ func (h *Handler) inheritMachineCustomName(ctx context.Context, q *db.Queries, r
 	return updated
 }
 
+// inheritMachinePoolRole gives a just-inserted runtime row the pool role of
+// the owner's other runtimes on the same machine (pool roles are set per
+// machine). Existing rows are never touched: a role the owner set stays.
+// Best effort, like inheritMachineCustomName: a failure leaves 'none'.
+func inheritMachinePoolRole(ctx context.Context, q *db.Queries, rt db.AgentRuntime, inserted bool) db.AgentRuntime {
+	if !inserted || !rt.DaemonID.Valid || !rt.OwnerID.Valid || rt.RuntimeMode != "local" || rt.PoolRole != "none" {
+		return rt
+	}
+	role, err := q.InheritMachinePoolRole(ctx, db.InheritMachinePoolRoleParams{
+		ID:          rt.ID,
+		WorkspaceID: rt.WorkspaceID,
+		DaemonID:    rt.DaemonID.String,
+		OwnerID:     rt.OwnerID,
+	})
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("register: inherit machine pool role failed", "runtime_id", uuidToString(rt.ID), "error", err)
+		}
+		return rt
+	}
+	rt.PoolRole = role
+	return rt
+}
+
 var errRuntimeProfileDisabled = errors.New("runtime profile is disabled")
 var errRuntimeProfileMachine = errors.New("runtime profile belongs to another machine")
 
@@ -987,6 +1011,9 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		// shared custom name so the machine title stays stable as providers come
 		// and go (MUL-4217). Shared with the failed-profile path below.
 		registered = h.inheritMachineCustomName(r.Context(), qtx, registered, inserted)
+		// Likewise a new tool on a machine in the pool joins with the machine's
+		// pool role instead of 'none' (which the machine page would hide).
+		registered = inheritMachinePoolRole(r.Context(), qtx, registered, inserted)
 
 		// Inserted is false for normal daemon reconnects/upserts, so
 		// runtime_ready is a first-ready-per-runtime-row signal.
@@ -1346,6 +1373,14 @@ func (h *Handler) mergeLegacyRuntime(ctx context.Context, newRuntimeID, oldRunti
 		LegacyDaemonID: strToText(legacyID),
 	}); err != nil {
 		return fmt.Errorf("record legacy daemon_id: %w", err)
+	}
+	// The machine's pool membership survives the merge (unless the new row
+	// already has a role of its own).
+	if err := qtx.CarryRuntimePoolRole(ctx, db.CarryRuntimePoolRoleParams{
+		NewID: newRuntimeID,
+		OldID: oldRuntimeID,
+	}); err != nil {
+		return fmt.Errorf("carry pool role: %w", err)
 	}
 	if err := qtx.DeleteAgentRuntime(ctx, oldRuntimeID); err != nil {
 		return fmt.Errorf("delete old runtime: %w", err)

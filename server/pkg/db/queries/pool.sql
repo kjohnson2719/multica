@@ -441,6 +441,41 @@ FROM prev
 WHERE r.id = prev.id
 RETURNING r.id, prev.pool_role AS previous_pool_role;
 
+-- name: InheritMachinePoolRole :one
+-- A runtime row just inserted for a new tool on a machine joins the pool the
+-- way the owner's other runtimes on that machine already do (the role is set
+-- per machine). Reads the most recently updated sibling with a role (same
+-- workspace, daemon_id and owner); only a row still at 'none' is written, so
+-- an existing row's role is never overwritten. No row when nothing applies.
+UPDATE agent_runtime r
+SET pool_role = s.pool_role, updated_at = now()
+FROM (
+    SELECT sib.pool_role
+    FROM agent_runtime sib
+    WHERE sib.workspace_id = sqlc.arg(workspace_id)::uuid
+      AND sib.daemon_id = sqlc.arg(daemon_id)::text
+      AND sib.owner_id = sqlc.arg(owner_id)::uuid
+      AND sib.id <> sqlc.arg(id)::uuid
+      AND sib.runtime_mode = 'local'
+      AND sib.pool_role <> 'none'
+    ORDER BY sib.updated_at DESC, sib.id
+    LIMIT 1
+) s
+WHERE r.id = sqlc.arg(id)::uuid
+  AND r.pool_role = 'none'
+RETURNING r.pool_role;
+
+-- name: CarryRuntimePoolRole :exec
+-- Legacy runtime merge: the surviving row takes the merged row's pool role
+-- when it has none of its own. Both rows are already locked by the merge.
+UPDATE agent_runtime n
+SET pool_role = o.pool_role, updated_at = now()
+FROM agent_runtime o
+WHERE n.id = sqlc.arg(new_id)::uuid
+  AND o.id = sqlc.arg(old_id)::uuid
+  AND n.pool_role = 'none'
+  AND o.pool_role <> 'none';
+
 -- name: SetDaemonMaxConcurrentTasks :exec
 -- Records the machine-wide task limit a daemon reported at registration on
 -- every runtime row of that daemon in the workspace. Placement and the

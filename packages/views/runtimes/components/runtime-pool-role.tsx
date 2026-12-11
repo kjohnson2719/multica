@@ -29,18 +29,26 @@ function poolRoleOf(runtime: AgentRuntime): RuntimePoolRole {
  * The runtime that speaks for a machine's pool role. The server applies a
  * role to every runtime its owner has on the machine, so the viewer's own
  * runtime is the one to edit; anyone else reads the role from any of them.
+ * `mixed` is set when that owner's runtimes on the machine disagree (e.g. a
+ * tool added before new tools inherited the machine's role): choosing a role
+ * applies it to all of them.
  */
 export function machinePoolRoleRuntime(
   runtimes: AgentRuntime[],
   currentUserId: string | null | undefined,
-): { runtime: AgentRuntime; canEdit: boolean } | null {
+): { runtime: AgentRuntime; canEdit: boolean; mixed: boolean } | null {
   const eligible = runtimes.filter(runtimeCanJoinPool);
   const own = currentUserId
     ? eligible.find((runtime) => runtime.owner_id === currentUserId)
     : undefined;
-  if (own) return { runtime: own, canEdit: true };
-  const first = eligible[0];
-  return first ? { runtime: first, canEdit: false } : null;
+  const speaker = own ?? eligible[0];
+  if (!speaker) return null;
+  const roles = new Set(
+    eligible
+      .filter((runtime) => runtime.owner_id === speaker.owner_id)
+      .map(poolRoleOf),
+  );
+  return { runtime: speaker, canEdit: Boolean(own), mixed: roles.size > 1 };
 }
 
 /**
@@ -51,11 +59,14 @@ export function RuntimePoolRoleControl({
   runtime,
   canEdit,
   machineLevel = false,
+  mixed = false,
 }: {
   runtime: AgentRuntime;
   canEdit: boolean;
   /** Shown on the machine page, where the machine-wide scope is implied. */
   machineLevel?: boolean;
+  /** The owner's runtimes on this machine have different roles. */
+  mixed?: boolean;
 }) {
   const { t } = useT("runtimes");
   const wsId = useWorkspaceId();
@@ -64,18 +75,24 @@ export function RuntimePoolRoleControl({
   // The update is not optimistic; hold the choice until the refetched
   // runtime carries it, so the select and its note follow the click.
   const [pending, setPending] = useState<RuntimePoolRole | null>(null);
-  useEffect(() => setPending(null), [savedRole]);
-  const role = pending ?? savedRole;
+  useEffect(() => setPending(null), [savedRole, mixed]);
+  const role: RuntimePoolRole | null = pending ?? (mixed ? null : savedRole);
+  const mixedLabel = t(($) => $.detail.pool_role_mixed);
   const items = Object.fromEntries(
     POOL_ROLES.map((value) => [value, t(($) => $.detail.pool_role_label[value])]),
   ) as Record<RuntimePoolRole, string>;
 
   if (!canEdit) {
-    return <span className="text-caption text-muted-foreground">{items[savedRole]}</span>;
+    return (
+      <span className="text-caption text-muted-foreground">
+        {mixed ? mixedLabel : items[savedRole]}
+      </span>
+    );
   }
 
+  // Re-applying the current role is allowed: the server applies it to every
+  // runtime the owner has on the machine, which repairs a mixed machine.
   const change = (next: RuntimePoolRole) => {
-    if (next === role) return;
     setPending(next);
     // The control can unmount (navigation) before the request settles, so
     // the failure toast rides the returned promise rather than per-call
@@ -107,7 +124,7 @@ export function RuntimePoolRoleControl({
           className="w-full"
           aria-label={t(($) => $.detail.pool_role_title)}
         >
-          <SelectValue />
+          <SelectValue placeholder={mixedLabel} />
         </SelectTrigger>
         <SelectContent>
           {POOL_ROLES.map((value) => (
@@ -117,6 +134,11 @@ export function RuntimePoolRoleControl({
           ))}
         </SelectContent>
       </Select>
+      {role === null ? (
+        <p className="text-caption text-muted-foreground">
+          {t(($) => $.detail.pool_role_mixed_hint)}
+        </p>
+      ) : null}
       {role === "team" ? (
         <p className="text-caption text-muted-foreground">
           {t(($) => $.detail.pool_role_team_hint)}
@@ -139,10 +161,12 @@ export function RuntimePoolRoleSection({
   runtime,
   canEdit,
   machineLevel = false,
+  mixed = false,
 }: {
   runtime: AgentRuntime;
   canEdit: boolean;
   machineLevel?: boolean;
+  mixed?: boolean;
 }) {
   const { t } = useT("runtimes");
   const enabled = useFeatureEnabled(AGENT_POOLS_V1_FLAG, false);
@@ -154,6 +178,7 @@ export function RuntimePoolRoleSection({
           runtime={runtime}
           canEdit={canEdit}
           machineLevel={machineLevel}
+          mixed={mixed}
         />
       </div>
     </ObjectPanelSection>

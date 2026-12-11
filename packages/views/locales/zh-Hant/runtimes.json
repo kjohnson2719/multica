@@ -152,6 +152,8 @@
     },
     "pool_role_team_hint": "任何人發起的資源池 AI 代理執行都會使用這台機器及其 CLI 登入帳號。",
     "pool_role_machine_hint": "套用於你在這台機器上的所有執行時。",
+    "pool_role_mixed": "混合",
+    "pool_role_mixed_hint": "這台機器上的執行時角色不一致。選擇一個即可套用到全部執行時。",
     "pool_role_toast_failed": "更新資源池角色失敗",
     "concurrency_none": "不限制",
     "concurrency_hint": "此執行時上所有 AI 代理同時進行的執行總數上限（{{min}}–{{max}}）。留空表示不限制。",

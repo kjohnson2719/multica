@@ -113,14 +113,51 @@ describe("RuntimePoolRoleSection", () => {
     expect(mockUpdateRuntime).toHaveBeenCalledWith("rt-1", { pool_role: "team" });
     expect(screen.getByText(/its CLI login/)).toBeInTheDocument();
   });
+
+  it("re-applies the role already shown (repairs runtimes added since)", async () => {
+    const user = userEvent.setup();
+    render(
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <RuntimePoolRoleSection runtime={makeRuntime({ pool_role: "team" })} canEdit machineLevel mixed />
+      </I18nProvider>,
+    );
+    const select = screen.getByRole("combobox", { name: "Pool role" });
+    expect(select).toHaveTextContent("Mixed");
+    expect(screen.getByText(/have different roles/)).toBeInTheDocument();
+
+    await user.click(select);
+    await user.click(await screen.findByRole("option", { name: "Team server" }));
+
+    expect(mockUpdateRuntime).toHaveBeenCalledWith("rt-1", { pool_role: "team" });
+  });
+
+  it("shows other members Mixed for a mixed machine", () => {
+    render(
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <RuntimePoolRoleSection runtime={makeRuntime({ pool_role: "team", owner_id: "user-other" })} canEdit={false} mixed />
+      </I18nProvider>,
+    );
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByText("Mixed")).toBeInTheDocument();
+  });
 });
 
 describe("machinePoolRoleRuntime", () => {
   it("picks the viewer's own local runtime, else any machine runtime for the readout", () => {
     const mine = makeRuntime({ id: "mine" });
     const theirs = makeRuntime({ id: "theirs", owner_id: "user-other", pool_role: "team" });
-    expect(machinePoolRoleRuntime([theirs, mine], "user-me")).toEqual({ runtime: mine, canEdit: true });
-    expect(machinePoolRoleRuntime([theirs], "user-me")).toEqual({ runtime: theirs, canEdit: false });
+    expect(machinePoolRoleRuntime([theirs, mine], "user-me")).toEqual({ runtime: mine, canEdit: true, mixed: false });
+    expect(machinePoolRoleRuntime([theirs], "user-me")).toEqual({ runtime: theirs, canEdit: false, mixed: false });
     expect(machinePoolRoleRuntime([makeRuntime({ runtime_mode: "cloud" })], "user-me")).toBeNull();
+  });
+
+  it("flags a machine whose owner's runtimes disagree on the role", () => {
+    const claude = makeRuntime({ id: "claude", pool_role: "team" });
+    const codex = makeRuntime({ id: "codex", provider: "codex", pool_role: "none" });
+    // Another member's runtime on the machine does not make the owner's mixed.
+    const theirs = makeRuntime({ id: "theirs", owner_id: "user-other", pool_role: "none" });
+    expect(machinePoolRoleRuntime([claude, codex], "user-me")?.mixed).toBe(true);
+    expect(machinePoolRoleRuntime([claude, theirs], "user-me")?.mixed).toBe(false);
+    expect(machinePoolRoleRuntime([claude, codex], "user-third")).toMatchObject({ canEdit: false, mixed: true });
   });
 });

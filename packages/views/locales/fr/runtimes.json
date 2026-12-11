@@ -152,6 +152,8 @@
     },
     "pool_role_team_hint": "Les exécutions des agents du pool, quel que soit le membre, utiliseront cette machine et la session de sa CLI.",
     "pool_role_machine_hint": "S'applique à tous vos runtimes sur cette machine.",
+    "pool_role_mixed": "Mixte",
+    "pool_role_mixed_hint": "Les runtimes de cette machine ont des rôles différents. Choisissez-en un pour l'appliquer à tous.",
     "pool_role_toast_failed": "Impossible de mettre à jour le rôle dans le pool",
     "concurrency_none": "Aucune limite",
     "concurrency_hint": "Nombre maximal d'exécutions simultanées pour tous les agents de ce runtime ({{min}}–{{max}}). Laissez vide pour ne pas limiter.",

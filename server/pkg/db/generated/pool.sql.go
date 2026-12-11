@@ -11,6 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const carryRuntimePoolRole = `-- name: CarryRuntimePoolRole :exec
+UPDATE agent_runtime n
+SET pool_role = o.pool_role, updated_at = now()
+FROM agent_runtime o
+WHERE n.id = $1::uuid
+  AND o.id = $2::uuid
+  AND n.pool_role = 'none'
+  AND o.pool_role <> 'none'
+`
+
+type CarryRuntimePoolRoleParams struct {
+	NewID pgtype.UUID `json:"new_id"`
+	OldID pgtype.UUID `json:"old_id"`
+}
+
+// Legacy runtime merge: the surviving row takes the merged row's pool role
+// when it has none of its own. Both rows are already locked by the merge.
+func (q *Queries) CarryRuntimePoolRole(ctx context.Context, arg CarryRuntimePoolRoleParams) error {
+	_, err := q.db.Exec(ctx, carryRuntimePoolRole, arg.NewID, arg.OldID)
+	return err
+}
+
 const clearPooledTaskStranded = `-- name: ClearPooledTaskStranded :execrows
 UPDATE agent_task_queue
 SET placement = placement - 'stranded_at'
@@ -286,6 +308,50 @@ func (q *Queries) GetIssueLatestDaemonID(ctx context.Context, issueID pgtype.UUI
 	var daemon_id string
 	err := row.Scan(&daemon_id)
 	return daemon_id, err
+}
+
+const inheritMachinePoolRole = `-- name: InheritMachinePoolRole :one
+UPDATE agent_runtime r
+SET pool_role = s.pool_role, updated_at = now()
+FROM (
+    SELECT sib.pool_role
+    FROM agent_runtime sib
+    WHERE sib.workspace_id = $2::uuid
+      AND sib.daemon_id = $3::text
+      AND sib.owner_id = $4::uuid
+      AND sib.id <> $1::uuid
+      AND sib.runtime_mode = 'local'
+      AND sib.pool_role <> 'none'
+    ORDER BY sib.updated_at DESC, sib.id
+    LIMIT 1
+) s
+WHERE r.id = $1::uuid
+  AND r.pool_role = 'none'
+RETURNING r.pool_role
+`
+
+type InheritMachinePoolRoleParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	DaemonID    string      `json:"daemon_id"`
+	OwnerID     pgtype.UUID `json:"owner_id"`
+}
+
+// A runtime row just inserted for a new tool on a machine joins the pool the
+// way the owner's other runtimes on that machine already do (the role is set
+// per machine). Reads the most recently updated sibling with a role (same
+// workspace, daemon_id and owner); only a row still at 'none' is written, so
+// an existing row's role is never overwritten. No row when nothing applies.
+func (q *Queries) InheritMachinePoolRole(ctx context.Context, arg InheritMachinePoolRoleParams) (string, error) {
+	row := q.db.QueryRow(ctx, inheritMachinePoolRole,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.DaemonID,
+		arg.OwnerID,
+	)
+	var pool_role string
+	err := row.Scan(&pool_role)
+	return pool_role, err
 }
 
 const isPoolRuntimeEligible = `-- name: IsPoolRuntimeEligible :one
