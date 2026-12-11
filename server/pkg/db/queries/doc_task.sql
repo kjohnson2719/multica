@@ -7,11 +7,12 @@
 -- Fenced against workspace teardown like every other enqueue: the caller has
 -- already locked the agent row; lock_task_owner_rows locks the workspace and
 -- runtime rows inside this statement and returns false once they are gone.
+-- A pooled agent has no runtime of its own; the caller passes the placed one.
 WITH enqueue_agent AS MATERIALIZED (
-    SELECT a.id, a.runtime_id
+    SELECT a.id, COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid) AS runtime_id
     FROM agent a
     WHERE a.id = sqlc.arg(agent_id)
-      AND lock_task_owner_rows(a.id, NULL, a.runtime_id)
+      AND lock_task_owner_rows(a.id, NULL, COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid))
     FOR KEY SHARE OF a
 )
 INSERT INTO agent_task_queue (

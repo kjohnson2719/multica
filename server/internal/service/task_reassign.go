@@ -11,8 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/util"
-	"github.com/multica-ai/multica/server/pkg/dbid"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/dbid"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -111,7 +111,7 @@ func (s *TaskService) ReassignQueuedIssueTask(
 		}
 		return nil, fmt.Errorf("load target agent: %w", err)
 	}
-	if targetAgent.ArchivedAt.Valid || !targetAgent.RuntimeID.Valid {
+	if targetAgent.ArchivedAt.Valid || !AgentHasExecutionTarget(targetAgent) {
 		return nil, ErrReassignTargetUnavailable
 	}
 	if canInvoke != nil && !canInvoke(targetAgent) {
@@ -254,30 +254,33 @@ func (s *TaskService) ReassignQueuedIssueTask(
 			targetTask = merged
 			result.Coalesced = true
 		case errors.Is(mergeErr, pgx.ErrNoRows):
-			created, createErr := qtx.CreateAgentTask(ctx, db.CreateAgentTaskParams{
-				ID:                   dbid.NewV7(),
-				AgentID:              targetAgentID,
-				RuntimeID:            targetAgent.RuntimeID,
-				IssueID:              issue.ID,
-				Priority:             priorityToInt(issue.Priority),
-				TriggerCommentID:     effectiveTrigger,
-				CoalescedCommentIds:  effectiveCoalesced,
-				TriggerSummary:       triggerSummary,
-				ForceFreshSession:    pgtype.Bool{Bool: false, Valid: true},
-				IsLeaderTask:         pgtype.Bool{Bool: false, Valid: true},
-				HandoffNote:          lockedSource.HandoffNote,
-				SquadID:              pgtype.UUID{},
-				UsageSquadID:         pgtype.UUID{},
-				OriginatorUserID:     attr.UserID,
-				AccountableUserID:    attr.AccountableUserID,
-				RuleVersionID:        attr.RuleVersionID,
-				RuntimeMcpOverlay:    runtimeMCPOverlay.Overlay,
-				RuntimeConnectedApps: runtimeMCPOverlay.ConnectedApps,
-				OriginatorSource:     attrSource,
-				DelegatedFromTaskID:  attrDelegatedFrom,
-				TriggerEvidenceKind:  attrEvidenceKind,
-				TriggerEvidenceRefID: attrEvidenceRef,
-				HeadSha:              headSHA,
+			scope := PlacementScope{IssueID: issue.ID, OriginatorUserID: attr.UserID}
+			created, createErr := s.insertPlacedTask(ctx, qtx, targetAgent, scope, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+				return qtx.CreateAgentTask(ctx, db.CreateAgentTaskParams{
+					ID:                   dbid.NewV7(),
+					AgentID:              targetAgentID,
+					RuntimeID:            runtimeID,
+					IssueID:              issue.ID,
+					Priority:             priorityToInt(issue.Priority),
+					TriggerCommentID:     effectiveTrigger,
+					CoalescedCommentIds:  effectiveCoalesced,
+					TriggerSummary:       triggerSummary,
+					ForceFreshSession:    pgtype.Bool{Bool: false, Valid: true},
+					IsLeaderTask:         pgtype.Bool{Bool: false, Valid: true},
+					HandoffNote:          lockedSource.HandoffNote,
+					SquadID:              pgtype.UUID{},
+					UsageSquadID:         pgtype.UUID{},
+					OriginatorUserID:     attr.UserID,
+					AccountableUserID:    attr.AccountableUserID,
+					RuleVersionID:        attr.RuleVersionID,
+					RuntimeMcpOverlay:    runtimeMCPOverlay.Overlay,
+					RuntimeConnectedApps: runtimeMCPOverlay.ConnectedApps,
+					OriginatorSource:     attrSource,
+					DelegatedFromTaskID:  attrDelegatedFrom,
+					TriggerEvidenceKind:  attrEvidenceKind,
+					TriggerEvidenceRefID: attrEvidenceRef,
+					HeadSha:              headSHA,
+				})
 			})
 			if createErr != nil {
 				if isDuplicatePendingTaskErr(createErr) {

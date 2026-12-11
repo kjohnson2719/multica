@@ -69,6 +69,11 @@ const (
 	// collapse the two send the user looking for an offline computer that does
 	// not exist.
 	ReasonAgentRuntimeRequired ReasonCode = "agent_runtime_required"
+	// ReasonAgentPoolNoMachine: the target is a pooled agent and no machine in
+	// the pool can run its tool for this caller (no team server, and not the
+	// caller's own personal machine). Like agent_runtime_required, waiting
+	// changes nothing: someone has to add a machine to the pool.
+	ReasonAgentPoolNoMachine ReasonCode = "agent_pool_no_machine"
 	// ReasonAttributionBlocked: a fail-closed workspace could not resolve a
 	// responsible human for the run, so it was refused.
 	ReasonAttributionBlocked ReasonCode = "attribution_blocked"

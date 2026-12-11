@@ -53,7 +53,7 @@ func (s *TaskService) EnqueueDocCommentTask(ctx context.Context, agent db.Agent,
 	if agent.ArchivedAt.Valid {
 		return db.AgentTaskQueue{}, false, fmt.Errorf("agent is archived")
 	}
-	if !agent.RuntimeID.Valid {
+	if !AgentHasExecutionTarget(agent) {
 		return db.AgentTaskQueue{}, false, fmt.Errorf("agent has no runtime")
 	}
 	threadID := comment.ID
@@ -83,7 +83,8 @@ func (s *TaskService) EnqueueDocCommentTask(ctx context.Context, agent db.Agent,
 	err = s.runInTx(ctx, func(qtx *db.Queries) error {
 		// Agent row first, as on every enqueue path; holding it also
 		// serializes two comments racing to start the same agent's run.
-		if _, err := qtx.GetAgentForClaimUpdate(ctx, agent.ID); err != nil {
+		locked, err := qtx.GetAgentForClaimUpdate(ctx, agent.ID)
+		if err != nil {
 			return fmt.Errorf("lock agent: %w", err)
 		}
 		queued, err := qtx.GetQueuedDocThreadTaskForUpdate(ctx, db.GetQueuedDocThreadTaskForUpdateParams{
@@ -109,23 +110,27 @@ func (s *TaskService) EnqueueDocCommentTask(ctx context.Context, agent db.Agent,
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("find queued doc task: %w", err)
 		}
-		task, err = qtx.CreateDocCommentTask(ctx, db.CreateDocCommentTaskParams{
-			ID:                   dbid.NewV7(),
-			AgentID:              agent.ID,
-			Priority:             priorityToInt("high"),
-			Context:              contextJSON,
-			TriggerSummary:       summary,
-			DocID:                doc.ID,
-			DocThreadID:          threadID,
-			DocCommentID:         comment.ID,
-			OriginatorUserID:     attr.UserID,
-			AccountableUserID:    attr.AccountableUserID,
-			RuntimeMcpOverlay:    overlay.Overlay,
-			RuntimeConnectedApps: overlay.ConnectedApps,
-			OriginatorSource:     attrSource,
-			DelegatedFromTaskID:  attrDelegatedFrom,
-			TriggerEvidenceKind:  attrEvidenceKind,
-			TriggerEvidenceRefID: attrEvidenceRef,
+		scope := PlacementScope{DocID: doc.ID, OriginatorUserID: attr.UserID}
+		task, err = s.insertPlacedTask(ctx, qtx, locked, scope, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+			return qtx.CreateDocCommentTask(ctx, db.CreateDocCommentTaskParams{
+				ID:                   dbid.NewV7(),
+				AgentID:              agent.ID,
+				Priority:             priorityToInt("high"),
+				Context:              contextJSON,
+				TriggerSummary:       summary,
+				DocID:                doc.ID,
+				DocThreadID:          threadID,
+				DocCommentID:         comment.ID,
+				OriginatorUserID:     attr.UserID,
+				AccountableUserID:    attr.AccountableUserID,
+				RuntimeMcpOverlay:    overlay.Overlay,
+				RuntimeConnectedApps: overlay.ConnectedApps,
+				OriginatorSource:     attrSource,
+				DelegatedFromTaskID:  attrDelegatedFrom,
+				TriggerEvidenceKind:  attrEvidenceKind,
+				TriggerEvidenceRefID: attrEvidenceRef,
+				RuntimeID:            runtimeID,
+			})
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("agent or workspace is gone")

@@ -1089,7 +1089,7 @@ func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot,
 		}
 		return fmt.Errorf("resolve leader: %w", err)
 	}
-	verdict, err := AgentReadiness(ctx, s.runtimeLookup(), agent)
+	verdict, err := AgentReadinessFor(ctx, s.runtimeLookup(), agent, actorUserID)
 	if err != nil {
 		return fmt.Errorf("check agent readiness: %w", err)
 	}
@@ -1131,26 +1131,40 @@ func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot,
 		return &errDispatchSkipped{reason: formatAdmissionReason(ap, "workspace fail-closed: no accountable human for autopilot run"), code: dispatch.ReasonAttributionBlocked}
 	}
 	apSource, _, apEvidenceKind, apEvidenceRef := attributionCreateParams(autopilotAttr)
-	task, err := s.Queries.CreateAutopilotTask(ctx, db.CreateAutopilotTaskParams{
-		ID:             dbid.NewV7(),
-		AgentID:        agent.ID,
-		RuntimeID:      agent.RuntimeID,
-		Priority:       0,
-		AutopilotRunID: run.ID,
-		// Snapshot the autopilot title so task rows self-describe later
-		// without joining back to autopilot. Truncated for the same
-		// transmission-cost reason as comment-driven summaries.
-		TriggerSummary: pgtype.Text{
-			String: truncateForSummary(ap.Title, triggerSummaryMaxLen),
-			Valid:  ap.Title != "",
-		},
-		OriginatorUserID:     autopilotAttr.UserID,
-		AccountableUserID:    autopilotAttr.AccountableUserID,
-		RuleVersionID:        autopilotAttr.RuleVersionID,
-		OriginatorSource:     apSource,
-		TriggerEvidenceKind:  apEvidenceKind,
-		TriggerEvidenceRefID: apEvidenceRef,
-	})
+	// Only a member clicking "run now" is a human originator for placement: a
+	// scheduled or webhook run is placed on team servers only.
+	var task db.AgentTaskQueue
+	create := func(q *db.Queries) error {
+		var err error
+		task, err = s.TaskSvc.insertPlacedTask(ctx, q, agent, PlacementScope{OriginatorUserID: actorUserID}, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+			return q.CreateAutopilotTask(ctx, db.CreateAutopilotTaskParams{
+				ID:             dbid.NewV7(),
+				AgentID:        agent.ID,
+				RuntimeID:      runtimeID,
+				Priority:       0,
+				AutopilotRunID: run.ID,
+				// Snapshot the autopilot title so task rows self-describe later
+				// without joining back to autopilot. Truncated for the same
+				// transmission-cost reason as comment-driven summaries.
+				TriggerSummary: pgtype.Text{
+					String: truncateForSummary(ap.Title, triggerSummaryMaxLen),
+					Valid:  ap.Title != "",
+				},
+				OriginatorUserID:     autopilotAttr.UserID,
+				AccountableUserID:    autopilotAttr.AccountableUserID,
+				RuleVersionID:        autopilotAttr.RuleVersionID,
+				OriginatorSource:     apSource,
+				TriggerEvidenceKind:  apEvidenceKind,
+				TriggerEvidenceRefID: apEvidenceRef,
+			})
+		})
+		return err
+	}
+	if agent.PlacementMode == "pooled" {
+		err = s.TaskSvc.runInTx(ctx, create)
+	} else {
+		err = create(s.Queries)
+	}
 	if err != nil {
 		return fmt.Errorf("create autopilot task: %w", err)
 	}

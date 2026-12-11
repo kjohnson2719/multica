@@ -499,7 +499,7 @@ func (h *Handler) UpdateSquad(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		params.LeaderID = lid
-		newLeaderRuntimeBound = newLeader.RuntimeID.Valid
+		newLeaderRuntimeBound = service.AgentHasExecutionTarget(newLeader)
 	}
 
 	updated, err := qtx.UpdateSquad(r.Context(), params)

@@ -330,10 +330,10 @@ func (q *Queries) CancelAgentTasksByDocThread(ctx context.Context, arg CancelAge
 const createDocCommentTask = `-- name: CreateDocCommentTask :one
 
 WITH enqueue_agent AS MATERIALIZED (
-    SELECT a.id, a.runtime_id
+    SELECT a.id, COALESCE(a.runtime_id, $17::uuid) AS runtime_id
     FROM agent a
     WHERE a.id = $2
-      AND lock_task_owner_rows(a.id, NULL, a.runtime_id)
+      AND lock_task_owner_rows(a.id, NULL, COALESCE(a.runtime_id, $17::uuid))
     FOR KEY SHARE OF a
 )
 INSERT INTO agent_task_queue (
@@ -371,6 +371,7 @@ type CreateDocCommentTaskParams struct {
 	DelegatedFromTaskID  pgtype.UUID `json:"delegated_from_task_id"`
 	TriggerEvidenceKind  pgtype.Text `json:"trigger_evidence_kind"`
 	TriggerEvidenceRefID pgtype.UUID `json:"trigger_evidence_ref_id"`
+	RuntimeID            pgtype.UUID `json:"runtime_id"`
 }
 
 // Agent runs started from doc discussions (MUL-9933). A run records the doc,
@@ -380,6 +381,7 @@ type CreateDocCommentTaskParams struct {
 // Fenced against workspace teardown like every other enqueue: the caller has
 // already locked the agent row; lock_task_owner_rows locks the workspace and
 // runtime rows inside this statement and returns false once they are gone.
+// A pooled agent has no runtime of its own; the caller passes the placed one.
 func (q *Queries) CreateDocCommentTask(ctx context.Context, arg CreateDocCommentTaskParams) (AgentTaskQueue, error) {
 	row := q.db.QueryRow(ctx, createDocCommentTask,
 		arg.ID,
@@ -398,6 +400,7 @@ func (q *Queries) CreateDocCommentTask(ctx context.Context, arg CreateDocComment
 		arg.DelegatedFromTaskID,
 		arg.TriggerEvidenceKind,
 		arg.TriggerEvidenceRefID,
+		arg.RuntimeID,
 	)
 	var i AgentTaskQueue
 	err := row.Scan(

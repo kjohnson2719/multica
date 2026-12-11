@@ -10,7 +10,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/dispatch"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
 // PlacementRule names the step of the placement order that chose a runtime.
@@ -66,6 +68,10 @@ type PlacementDecision struct {
 	RuntimeID pgtype.UUID
 	Rule      PlacementRule
 }
+
+// ReasonAgentPoolNoMachine is the readiness reason for a pooled agent with no
+// eligible machine.
+const ReasonAgentPoolNoMachine = dispatch.ReasonAgentPoolNoMachine
 
 var (
 	ErrNoPoolMachine           = errors.New("no machine in the pool can run this agent's tool")
@@ -257,6 +263,82 @@ func (s *TaskService) ResolveEnqueueRuntime(ctx context.Context, q *db.Queries, 
 		return pgtype.UUID{}, nil, err
 	}
 	return d.RuntimeID, &d, nil
+}
+
+// insertPlacedTask places a new task for agent, inserts it on the chosen
+// runtime, and records the placement on the same queries handle. Pass the
+// insert's transaction so the placement commits with the row. Insert errors
+// are returned unwrapped so callers keep their duplicate/no-row handling.
+func (s *TaskService) insertPlacedTask(ctx context.Context, q *db.Queries, agent db.Agent, scope PlacementScope, insert func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error)) (db.AgentTaskQueue, error) {
+	runtimeID, decision, err := s.ResolveEnqueueRuntime(ctx, q, agent, scope)
+	if err != nil {
+		return db.AgentTaskQueue{}, fmt.Errorf("place task: %w", err)
+	}
+	task, err := insert(runtimeID)
+	if err != nil {
+		return task, err
+	}
+	if err := s.RecordPlacement(ctx, q, task.ID, decision); err != nil {
+		return db.AgentTaskQueue{}, fmt.Errorf("record placement: %w", err)
+	}
+	return task, nil
+}
+
+// runEnqueueTx runs fn in a transaction when agent is pooled, so a placement
+// commits with its insert. A bound agent keeps the caller's single-statement
+// path on s.Queries.
+func (s *TaskService) runEnqueueTx(ctx context.Context, agent db.Agent, fn func(*db.Queries) error) error {
+	if agent.PlacementMode != "pooled" {
+		return fn(s.Queries)
+	}
+	return s.runInTx(ctx, fn)
+}
+
+// placeRetryTask resolves the runtime for a retry of parent. A retry continues
+// the parent's conversation, so it is placed with the parent's scope. When the
+// parent failed because its runtime went offline, that machine is excluded and
+// the retry starts a fresh session; if no other machine can take it, it waits
+// on the parent's machine as a bound agent's retry would. A bound agent gets an
+// invalid runtime, so CreateRetryTask keeps its existing runtime choice.
+func (s *TaskService) placeRetryTask(ctx context.Context, q *db.Queries, parent db.AgentTaskQueue, failureReason string) (pgtype.UUID, *PlacementDecision, error) {
+	agent, err := q.GetAgent(ctx, parent.AgentID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return pgtype.UUID{}, nil, nil
+	}
+	if err != nil {
+		return pgtype.UUID{}, nil, fmt.Errorf("load retry agent: %w", err)
+	}
+	if agent.PlacementMode != "pooled" {
+		return pgtype.UUID{}, nil, nil
+	}
+	scope := PlacementScope{
+		IssueID:          parent.IssueID,
+		ChatSessionID:    parent.ChatSessionID,
+		DocID:            parent.DocID,
+		OriginatorUserID: parent.OriginatorUserID,
+		FreshSession:     failureReason == "codex_semantic_inactivity",
+	}
+	if failureReason == string(taskfailure.ReasonRuntimeOffline) && parent.RuntimeID.Valid {
+		rt, err := q.GetAgentRuntime(ctx, parent.RuntimeID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return pgtype.UUID{}, nil, fmt.Errorf("load retry parent runtime: %w", err)
+		}
+		if err == nil && rt.DaemonID.Valid {
+			moved := scope
+			moved.FreshSession = true
+			moved.ExcludeDaemonIDs = []string{rt.DaemonID.String}
+			runtimeID, d, err := s.ResolveEnqueueRuntime(ctx, q, agent, moved)
+			if !errors.Is(err, ErrNoPoolMachine) && !errors.Is(err, ErrNoLocalDirectoryMachine) {
+				return runtimeID, d, err
+			}
+		}
+	}
+	return s.ResolveEnqueueRuntime(ctx, q, agent, scope)
+}
+
+// isPlacementErr reports whether err is a pool placement refusal.
+func isPlacementErr(err error) bool {
+	return errors.Is(err, ErrNoPoolMachine) || errors.Is(err, ErrNoLocalDirectoryMachine)
 }
 
 // RecordPlacement stores the placement decision on the task. No-op for nil.

@@ -111,7 +111,7 @@ func (h *Handler) StartMikaOnboarding(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "chat agent is archived")
 		return
 	}
-	if !agent.RuntimeID.Valid {
+	if !service.AgentHasExecutionTarget(agent) {
 		writeError(w, http.StatusConflict, "chat agent has no runtime")
 		return
 	}

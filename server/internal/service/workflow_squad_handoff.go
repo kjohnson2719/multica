@@ -15,7 +15,7 @@ func (s *TaskService) EnqueueTaskForWorkflowSquadLeader(ctx context.Context, iss
 	return s.enqueueMentionTaskWithCommentPlan(ctx, issue, leaderID, pgtype.UUID{}, nil, true, squadID, false, handoffNote, actorUserID, pgtype.UUID{}, OriginDerived, false, true)
 }
 
-func (s *TaskService) createWorkflowSquadHandoffTask(ctx context.Context, issue db.Issue, params db.CreateAgentTaskParams) (db.AgentTaskQueue, error) {
+func (s *TaskService) createWorkflowSquadHandoffTask(ctx context.Context, issue db.Issue, agent db.Agent, scope PlacementScope, params db.CreateAgentTaskParams) (db.AgentTaskQueue, error) {
 	if s.TxStarter == nil {
 		return db.AgentTaskQueue{}, errors.New("workflow squad handoff requires a transaction")
 	}
@@ -41,7 +41,10 @@ func (s *TaskService) createWorkflowSquadHandoffTask(ctx context.Context, issue 
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		task, err = q.CreateAgentTask(ctx, params)
+		task, err = s.insertPlacedTask(ctx, q, agent, scope, func(runtimeID pgtype.UUID) (db.AgentTaskQueue, error) {
+			params.RuntimeID = runtimeID
+			return q.CreateAgentTask(ctx, params)
+		})
 		if err != nil {
 			return err
 		}

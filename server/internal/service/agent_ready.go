@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/dispatch"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -130,12 +131,22 @@ func RuntimeBlockedNeedsNotice(code dispatch.ReasonCode) bool {
 // only surfaces when a user assigns the same agent through two different entry
 // points. Touch this function, all of them move together.
 func AgentReadiness(ctx context.Context, lookup RuntimeLookup, agent db.Agent) (AgentVerdict, error) {
+	return AgentReadinessFor(ctx, lookup, agent, pgtype.UUID{})
+}
+
+// AgentReadinessFor is AgentReadiness for a run that originator would start.
+// It matters only for a pooled agent, where the originator's own personal
+// machine counts; with no originator only team servers do.
+func AgentReadinessFor(ctx context.Context, lookup RuntimeLookup, agent db.Agent, originator pgtype.UUID) (AgentVerdict, error) {
 	if agent.ArchivedAt.Valid {
 		return AgentVerdict{
 			Availability: AgentBlocked,
 			Reason:       dispatch.ReasonTargetUnavailable,
 			Detail:       "agent is archived",
 		}, nil
+	}
+	if agent.PlacementMode == "pooled" {
+		return poolVerdict(ctx, lookup, agent, originator)
 	}
 	if !agent.RuntimeID.Valid {
 		return AgentVerdict{
@@ -149,6 +160,27 @@ func AgentReadiness(ctx context.Context, lookup RuntimeLookup, agent db.Agent) (
 		return AgentVerdict{}, err
 	}
 	return runtimeVerdict(rt, agent), nil
+}
+
+// poolVerdict is ready when at least one machine in the pool can run the
+// agent's tool for originator. The machine need not be online: like a bound
+// agent's offline runtime, queued work waits for it.
+func poolVerdict(ctx context.Context, lookup RuntimeLookup, agent db.Agent, originator pgtype.UUID) (AgentVerdict, error) {
+	rows, err := lookup.Queries.ListPoolCandidateRuntimes(ctx, db.ListPoolCandidateRuntimesParams{
+		AgentID:          agent.ID,
+		OriginatorUserID: originator,
+	})
+	if err != nil {
+		return AgentVerdict{}, err
+	}
+	if len(rows) == 0 {
+		return AgentVerdict{
+			Availability: AgentBlocked,
+			Reason:       ReasonAgentPoolNoMachine,
+			Detail:       ErrNoPoolMachine.Error(),
+		}, nil
+	}
+	return AgentVerdict{Availability: AgentAvailable}, nil
 }
 
 // runtimeVerdict combines runtime health with the ownership binding that
