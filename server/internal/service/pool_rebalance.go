@@ -356,6 +356,9 @@ const (
 	PoolMoveReasonRuntimeDeleted = "runtime_deleted"
 	// PoolMoveReasonToolChanged: the pooled agent's tool changed.
 	PoolMoveReasonToolChanged = "agent_tool_changed"
+	// PoolMoveReasonOriginatorChanged: a merge re-attributed the queued run
+	// to another human, so its pool originator changed.
+	PoolMoveReasonOriginatorChanged = "pool_originator_changed"
 )
 
 // RelocatePooledQueuedTasks moves every queued pooled task on runtimeIDs to
@@ -376,6 +379,30 @@ func (s *TaskService) RelocatePooledQueuedTasks(ctx context.Context, runtimeIDs 
 // runtimes, so a task may move to another runtime on its current machine.
 func (s *TaskService) RelocateIneligiblePooledQueuedTasks(ctx context.Context, runtimeIDs []pgtype.UUID, reason string) (moved int, err error) {
 	return s.relocatePooledQueuedTasks(ctx, runtimeIDs, reason, true)
+}
+
+// RelocateReattributedPooledTask follows a merge that re-attributed task (and
+// with it the task's pool originator): when the task's runtime can no longer
+// run it for its new pool originator, it is re-placed. Call it after the merge
+// has committed and outside any transaction. It returns the task as it now
+// stands (re-read when it moved). Failures are logged; the rebalancer is the
+// backstop. A bound agent's task (no placement) is returned unchanged.
+func (s *TaskService) RelocateReattributedPooledTask(ctx context.Context, task db.AgentTaskQueue) db.AgentTaskQueue {
+	if len(task.Placement) == 0 || !task.RuntimeID.Valid || s.TxStarter == nil {
+		return task
+	}
+	moved, err := s.RelocateIneligiblePooledQueuedTasks(ctx, []pgtype.UUID{task.RuntimeID}, PoolMoveReasonOriginatorChanged)
+	if err != nil {
+		slog.Warn("relocate re-attributed pooled task failed", "task_id", util.UUIDToString(task.ID), "error", err)
+	}
+	if moved == 0 {
+		return task
+	}
+	fresh, err := s.Queries.GetAgentTask(ctx, task.ID)
+	if err != nil {
+		return task
+	}
+	return fresh
 }
 
 func (s *TaskService) relocatePooledQueuedTasks(ctx context.Context, runtimeIDs []pgtype.UUID, reason string, onlyIneligible bool) (moved int, err error) {

@@ -246,6 +246,7 @@ func (s *TaskService) ReassignQueuedIssueTask(
 			NewTriggerEvidenceRefID: attrEvidenceRef,
 			NewRuntimeMcpOverlay:    runtimeMCPOverlay.Overlay,
 			NewRuntimeConnectedApps: runtimeMCPOverlay.ConnectedApps,
+			NewPoolOriginator:       PoolOriginator(attr),
 			HeadSha:                 headSHA,
 		})
 		var targetTask db.AgentTaskQueue
@@ -368,6 +369,10 @@ func (s *TaskService) ReassignQueuedIssueTask(
 	s.NotifyTaskFinished(result.CancelledTask)
 
 	if result.Coalesced {
+		// A merge with a trigger comment moved the pooled run's pool originator
+		// with its attribution; take it off a machine that may no longer run
+		// it. A no-op while the run's runtime is still eligible.
+		result.Task = s.RelocateReattributedPooledTask(ctx, result.Task)
 		s.BroadcastTaskCoalesced(ctx, result.Task)
 	} else {
 		s.RecordHumanDelegation(ctx, attr)

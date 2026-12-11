@@ -2638,6 +2638,7 @@ func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issu
 		NewTriggerSummary:       h.TaskService.BuildCommentTriggerSummary(ctx, issue.WorkspaceID, newTriggerCommentID),
 		NewRuntimeMcpOverlay:    overlay,
 		NewRuntimeConnectedApps: connectedApps,
+		NewPoolOriginator:       service.PoolOriginator(attr),
 		HeadSha:                 headSha,
 	})
 	if err != nil {
@@ -2665,6 +2666,10 @@ func (h *Handler) mergeCommentIntoPendingTask(ctx context.Context, issue db.Issu
 	// The fold re-attributes the queued run to this comment's author; record that
 	// human's action now, since the run row keeps no history of who acted.
 	h.TaskService.RecordHumanDelegation(ctx, attr)
+	// A pooled run's pool originator moved with the attribution: take it off a
+	// personal machine that may no longer run it (the rebalancer is the
+	// backstop).
+	row = h.TaskService.RelocateReattributedPooledTask(ctx, row)
 	// The run's status is unchanged, so no lifecycle event tells clients that it
 	// now answers this comment.
 	h.TaskService.BroadcastTaskCoalesced(ctx, row)

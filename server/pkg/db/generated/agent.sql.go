@@ -8110,11 +8110,25 @@ SET coalesced_comment_ids = (
     trigger_evidence_kind = $9,
     trigger_evidence_ref_id = $10::uuid,
     runtime_mcp_overlay = $11,
-    runtime_connected_apps = $12
+    runtime_connected_apps = $12,
+    -- A pooled agent's run follows its pool originator (the human whose
+    -- personal machine may run it): re-attribution moves that too, so the run
+    -- can no longer be claimed on the previous human's personal machine. The
+    -- caller relocates it off a machine that is no longer eligible. Bound
+    -- agents' placement is untouched.
+    placement = CASE
+        WHEN NOT EXISTS (
+            SELECT 1 FROM agent pa
+            WHERE pa.id = agent_task_queue.agent_id AND pa.placement_mode = 'pooled'
+        ) THEN placement
+        ELSE (COALESCE(placement, '{}'::jsonb) - 'pool_originator')
+            || CASE WHEN $13::uuid IS NULL THEN '{}'::jsonb
+                    ELSE jsonb_build_object('pool_originator', $13::uuid::text) END
+    END
 WHERE id = (
     SELECT t.id FROM agent_task_queue t
-    WHERE t.context->>'wakeup_id' IS NULL AND t.issue_id = $13
-      AND t.agent_id = $14
+    WHERE t.context->>'wakeup_id' IS NULL AND t.issue_id = $14
+      AND t.agent_id = $15
       -- An unclaimed generic turn can become a leader turn. Never overwrite
       -- a worker obligation or a different squad's leader context.
       AND (
@@ -8133,8 +8147,8 @@ WHERE id = (
       -- into it would give a new-HEAD comment old-HEAD review coverage. Empty/
       -- absent head_sha (no linked PR) matches any task, preserving coalescing.
       AND (
-          COALESCE($15::text, '') = ''
-          OR t.context->>'head_sha' = $15::text
+          COALESCE($16::text, '') = ''
+          OR t.context->>'head_sha' = $16::text
       )
     ORDER BY t.created_at DESC
     LIMIT 1
@@ -8156,6 +8170,7 @@ type MergeCommentIntoPendingTaskParams struct {
 	NewTriggerEvidenceRefID pgtype.UUID `json:"new_trigger_evidence_ref_id"`
 	NewRuntimeMcpOverlay    []byte      `json:"new_runtime_mcp_overlay"`
 	NewRuntimeConnectedApps []byte      `json:"new_runtime_connected_apps"`
+	NewPoolOriginator       pgtype.UUID `json:"new_pool_originator"`
 	IssueID                 pgtype.UUID `json:"issue_id"`
 	AgentID                 pgtype.UUID `json:"agent_id"`
 	HeadSha                 pgtype.Text `json:"head_sha"`
@@ -8217,6 +8232,7 @@ func (q *Queries) MergeCommentIntoPendingTask(ctx context.Context, arg MergeComm
 		arg.NewTriggerEvidenceRefID,
 		arg.NewRuntimeMcpOverlay,
 		arg.NewRuntimeConnectedApps,
+		arg.NewPoolOriginator,
 		arg.IssueID,
 		arg.AgentID,
 		arg.HeadSha,
@@ -8470,17 +8486,29 @@ SET coalesced_comment_ids = CASE
     runtime_connected_apps = CASE
         WHEN $1::uuid IS NULL THEN runtime_connected_apps
         ELSE $12
+    END,
+    -- Pooled agents: the pool originator moves with the attribution (see
+    -- MergeCommentIntoPendingTask). Bound agents' placement is untouched.
+    placement = CASE
+        WHEN $1::uuid IS NULL THEN placement
+        WHEN NOT EXISTS (
+            SELECT 1 FROM agent pa
+            WHERE pa.id = agent_task_queue.agent_id AND pa.placement_mode = 'pooled'
+        ) THEN placement
+        ELSE (COALESCE(placement, '{}'::jsonb) - 'pool_originator')
+            || CASE WHEN $13::uuid IS NULL THEN '{}'::jsonb
+                    ELSE jsonb_build_object('pool_originator', $13::uuid::text) END
     END
 WHERE id = (
     SELECT t.id FROM agent_task_queue t
     WHERE t.context->>'wakeup_id' IS NULL
-      AND t.issue_id = $13::uuid
-      AND t.agent_id = $14::uuid
+      AND t.issue_id = $14::uuid
+      AND t.agent_id = $15::uuid
       AND t.status = 'queued'
       AND t.comment_thread_id IS NOT DISTINCT FROM comment_thread_root_id($1::uuid)
       AND (
-          COALESCE($15::text, '') = ''
-          OR t.context->>'head_sha' = $15::text
+          COALESCE($16::text, '') = ''
+          OR t.context->>'head_sha' = $16::text
       )
     ORDER BY t.created_at DESC
     LIMIT 1
@@ -8502,6 +8530,7 @@ type MergeReassignedCommentsIntoQueuedTaskParams struct {
 	NewTriggerEvidenceRefID pgtype.UUID   `json:"new_trigger_evidence_ref_id"`
 	NewRuntimeMcpOverlay    []byte        `json:"new_runtime_mcp_overlay"`
 	NewRuntimeConnectedApps []byte        `json:"new_runtime_connected_apps"`
+	NewPoolOriginator       pgtype.UUID   `json:"new_pool_originator"`
 	IssueID                 pgtype.UUID   `json:"issue_id"`
 	AgentID                 pgtype.UUID   `json:"agent_id"`
 	HeadSha                 pgtype.Text   `json:"head_sha"`
@@ -8526,6 +8555,7 @@ func (q *Queries) MergeReassignedCommentsIntoQueuedTask(ctx context.Context, arg
 		arg.NewTriggerEvidenceRefID,
 		arg.NewRuntimeMcpOverlay,
 		arg.NewRuntimeConnectedApps,
+		arg.NewPoolOriginator,
 		arg.IssueID,
 		arg.AgentID,
 		arg.HeadSha,

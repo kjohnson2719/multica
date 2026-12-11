@@ -2079,7 +2079,21 @@ SET coalesced_comment_ids = (
     trigger_evidence_kind = sqlc.narg('new_trigger_evidence_kind'),
     trigger_evidence_ref_id = sqlc.narg('new_trigger_evidence_ref_id')::uuid,
     runtime_mcp_overlay = sqlc.narg('new_runtime_mcp_overlay'),
-    runtime_connected_apps = sqlc.narg('new_runtime_connected_apps')
+    runtime_connected_apps = sqlc.narg('new_runtime_connected_apps'),
+    -- A pooled agent's run follows its pool originator (the human whose
+    -- personal machine may run it): re-attribution moves that too, so the run
+    -- can no longer be claimed on the previous human's personal machine. The
+    -- caller relocates it off a machine that is no longer eligible. Bound
+    -- agents' placement is untouched.
+    placement = CASE
+        WHEN NOT EXISTS (
+            SELECT 1 FROM agent pa
+            WHERE pa.id = agent_task_queue.agent_id AND pa.placement_mode = 'pooled'
+        ) THEN placement
+        ELSE (COALESCE(placement, '{}'::jsonb) - 'pool_originator')
+            || CASE WHEN sqlc.narg('new_pool_originator')::uuid IS NULL THEN '{}'::jsonb
+                    ELSE jsonb_build_object('pool_originator', sqlc.narg('new_pool_originator')::uuid::text) END
+    END
 WHERE id = (
     SELECT t.id FROM agent_task_queue t
     WHERE t.context->>'wakeup_id' IS NULL AND t.issue_id = @issue_id
@@ -3119,6 +3133,18 @@ SET coalesced_comment_ids = CASE
     runtime_connected_apps = CASE
         WHEN sqlc.narg('new_trigger_comment_id')::uuid IS NULL THEN runtime_connected_apps
         ELSE sqlc.narg('new_runtime_connected_apps')
+    END,
+    -- Pooled agents: the pool originator moves with the attribution (see
+    -- MergeCommentIntoPendingTask). Bound agents' placement is untouched.
+    placement = CASE
+        WHEN sqlc.narg('new_trigger_comment_id')::uuid IS NULL THEN placement
+        WHEN NOT EXISTS (
+            SELECT 1 FROM agent pa
+            WHERE pa.id = agent_task_queue.agent_id AND pa.placement_mode = 'pooled'
+        ) THEN placement
+        ELSE (COALESCE(placement, '{}'::jsonb) - 'pool_originator')
+            || CASE WHEN sqlc.narg('new_pool_originator')::uuid IS NULL THEN '{}'::jsonb
+                    ELSE jsonb_build_object('pool_originator', sqlc.narg('new_pool_originator')::uuid::text) END
     END
 WHERE id = (
     SELECT t.id FROM agent_task_queue t

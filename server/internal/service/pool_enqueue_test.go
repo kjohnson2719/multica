@@ -457,3 +457,64 @@ func TestPooledReadiness(t *testing.T) {
 		t.Fatalf("verdict = %+v, want ready with one offline team machine", verdict)
 	}
 }
+
+// A reassign merge that re-attributes a queued pooled run moves its pool
+// originator with the attribution; a direct-assign merge (no trigger comment)
+// and a bound agent's run keep their placement.
+func TestMergeReassignedCommentsMovesPoolOriginator(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	other := p.otherMember(t, "reassign-merge-other")
+	team := p.poolRuntime(t, "team server", "team")
+	agentID := p.pooledAgent(t, "pooled reassign target")
+	issueID := p.fx.Issue(t, "reassign merge issue")
+	comment := p.fx.Comment(t, issueID, "please take over")
+	taskID := p.pooledTask(t, agentID, team, other, testutil.Cols{"issue_id": issueID})
+
+	merge := func(agentID string, trigger, poolOriginator pgtype.UUID) {
+		t.Helper()
+		// Thread-scoped: the merge targets the task of the trigger's thread.
+		p.fx.Exec(t, `UPDATE agent_task_queue SET comment_thread_id = $2 WHERE agent_id = $1 AND status = 'queued'`, agentID, trigger)
+		t.Helper()
+		if _, err := p.q.MergeReassignedCommentsIntoQueuedTask(ctx, db.MergeReassignedCommentsIntoQueuedTaskParams{
+			IssueID: util.MustParseUUID(issueID), AgentID: util.MustParseUUID(agentID),
+			NewTriggerCommentID: trigger, NewOriginatorUserID: util.MustParseUUID(p.userID),
+			NewAccountableUserID: util.MustParseUUID(p.userID),
+			NewOriginatorSource:  pgtype.Text{String: "direct_human", Valid: true},
+			NewPoolOriginator:    poolOriginator,
+		}); err != nil {
+			t.Fatalf("MergeReassignedCommentsIntoQueuedTask: %v", err)
+		}
+	}
+	// Direct-assign merge: nothing re-attributed, pool originator kept.
+	merge(agentID, pgtype.UUID{}, util.MustParseUUID(p.userID))
+	if got := p.poolOriginatorOf(t, util.MustParseUUID(taskID)); got != other {
+		t.Fatalf("pool_originator after direct-assign merge = %q, want unchanged %s", got, other)
+	}
+	merge(agentID, util.MustParseUUID(comment), util.MustParseUUID(p.userID))
+	if got := p.poolOriginatorOf(t, util.MustParseUUID(taskID)); got != p.userID {
+		t.Fatalf("pool_originator = %q, want the new originator %s", got, p.userID)
+	}
+	var rule string
+	p.fx.QueryRow(t, `SELECT placement->>'rule' FROM agent_task_queue WHERE id = $1`, taskID).Scan(&rule)
+	if rule != string(PlacementPersonal) {
+		t.Fatalf("placement rule = %q, want the other placement fields kept", rule)
+	}
+	// Not a direct human action: team servers only.
+	comment2 := p.fx.Comment(t, issueID, "and again")
+	merge(agentID, util.MustParseUUID(comment2), pgtype.UUID{})
+	if got := p.poolOriginatorOf(t, util.MustParseUUID(taskID)); got != "" {
+		t.Fatalf("pool_originator = %q, want none", got)
+	}
+
+	// A bound agent's run keeps a NULL placement.
+	boundRT := p.fx.Runtime(t, "bound runtime")
+	boundAgent := p.fx.Agent(t, "bound reassign target", boundRT)
+	boundTask := p.fx.Task(t, boundAgent, testutil.Cols{"runtime_id": boundRT, "issue_id": issueID})
+	merge(boundAgent, util.MustParseUUID(comment2), util.MustParseUUID(p.userID))
+	var isNull bool
+	p.fx.QueryRow(t, `SELECT placement IS NULL FROM agent_task_queue WHERE id = $1`, boundTask).Scan(&isNull)
+	if !isNull {
+		t.Fatal("bound task gained a placement")
+	}
+}
