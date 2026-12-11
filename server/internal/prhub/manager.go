@@ -186,6 +186,11 @@ func (m *Manager) run(ctx context.Context, j job) {
 	case jobSweep:
 		m.sweepInstallation(ctx, j.installationID)
 	case jobBackfill:
+		// Like a sweep, a backfill waits for the rate budget; the next sweep
+		// tick queues it again while backfilled_at is unset.
+		if m.backingOff(j.installationID) {
+			return
+		}
 		if err := m.Backfill(ctx, j.installationID); err != nil {
 			slog.Warn("prhub: backfill failed", "installation_id", j.installationID, "err", err.Error())
 		}
@@ -216,7 +221,7 @@ func (m *Manager) enqueue(j job) {
 // Notify handles a GitHub webhook delivery. Events for a repository enqueue a
 // sync of that repo after the debounce; an installation event enqueues a
 // backfill. Payloads it cannot read are ignored.
-func (m *Manager) Notify(_ context.Context, event string, body []byte) {
+func (m *Manager) Notify(ctx context.Context, event string, body []byte) {
 	if !m.Enabled() {
 		return
 	}
@@ -239,6 +244,11 @@ func (m *Manager) Notify(_ context.Context, event string, body []byte) {
 	if event == "installation" {
 		// A removed or suspended installation cannot mint tokens.
 		if p.Action == "deleted" || p.Action == "suspend" {
+			return
+		}
+		// Re-backfill only an installation that has not been backfilled;
+		// ordinary sweeps keep a backfilled one current.
+		if st, err := m.queries.GetPRHubSyncState(ctx, id); err == nil && st.BackfilledAt.Valid {
 			return
 		}
 		m.enqueue(job{kind: jobBackfill, installationID: id})
@@ -358,7 +368,7 @@ func (m *Manager) sweepAll(ctx context.Context) {
 }
 
 func (m *Manager) sweepInstallation(ctx context.Context, id int64) {
-	if m.pauseFor(id) > 0 || m.budgetLow(id) {
+	if m.backingOff(id) {
 		return
 	}
 	repos, err := m.client.InstallationRepos(ctx, id)
@@ -374,6 +384,12 @@ func (m *Manager) sweepInstallation(ctx context.Context, id int64) {
 	}); err != nil {
 		slog.Warn("prhub: record sync state failed", "installation_id", id, "err", err.Error())
 	}
+}
+
+// backingOff reports whether sweeps and backfills of the installation should
+// wait: it is paused after a rate limit, or its rate budget is low.
+func (m *Manager) backingOff(id int64) bool {
+	return m.pauseFor(id) > 0 || m.budgetLow(id)
 }
 
 // budgetLow reports whether sweeps should wait for the rate budget to refill.

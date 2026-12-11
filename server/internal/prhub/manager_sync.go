@@ -28,8 +28,10 @@ func (m *Manager) SyncRepos(ctx context.Context, installationID int64, repos []R
 
 // Backfill syncs every repository of the installation, including merged and
 // closed pull requests inside the retention window, then records the
-// installation as backfilled. Any repo failure leaves it unrecorded so a
-// later sweep retries.
+// installation as backfilled. A repo that fails on its own stays stale for
+// ordinary sweeps to retry and does not block the record; a rate limit, a
+// cancelled context or a repo already syncing means the pass did not run for
+// every repo, so nothing is recorded and an error is returned.
 func (m *Manager) Backfill(ctx context.Context, installationID int64) error {
 	if !m.Enabled() {
 		return nil
@@ -47,27 +49,32 @@ func (m *Manager) Backfill(ctx context.Context, installationID int64) error {
 	if !synced {
 		return nil
 	}
-	var first error
 	failed := 0
 	for _, r := range repos {
 		err, ok := res[r]
 		if !ok {
-			err = fmt.Errorf("%s: a sync is already in flight", r)
+			return fmt.Errorf("backfill incomplete: %s: a sync is already in flight", r)
 		}
-		if err != nil {
-			failed++
-			if first == nil {
-				first = err
-			}
+		if err == nil {
+			continue
 		}
-	}
-	if failed > 0 {
-		return fmt.Errorf("backfill: %d of %d repos failed, first: %w", failed, len(repos), first)
+		var rl *RateLimitError
+		if errors.As(err, &rl) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("backfill incomplete: %w", err)
+		}
+		failed++
 	}
 	at := pgtype.Timestamptz{Time: now, Valid: true}
-	return m.queries.UpsertPRHubSyncState(ctx, db.UpsertPRHubSyncStateParams{
+	if err := m.queries.UpsertPRHubSyncState(ctx, db.UpsertPRHubSyncStateParams{
 		InstallationID: installationID, LastFullSyncAt: at, BackfilledAt: at,
-	})
+	}); err != nil {
+		return err
+	}
+	if failed > 0 {
+		slog.Warn("prhub: backfill recorded with failing repos", "installation_id", installationID,
+			"failed", failed, "repos", len(repos))
+	}
+	return nil
 }
 
 func (m *Manager) logRepoListErr(installationID int64, err error) {
@@ -161,42 +168,54 @@ func (m *Manager) fetch(ctx context.Context, installationID int64, repos []RepoR
 		}
 		parsed := ParseBatch(raw, batch)
 		for _, r := range batch {
-			out[r] = m.complete(ctx, installationID, r, parsed[r], historySince, &halt)
+			res, err := m.complete(ctx, installationID, r, parsed[r], historySince, &halt)
+			if errors.Is(err, ErrInstallationGone) {
+				return nil, true
+			}
+			out[r] = res
 		}
 	}
 	return out, false
 }
 
 // complete pages the remaining open pull requests and, when asked, history.
-func (m *Manager) complete(ctx context.Context, installationID int64, repo RepoRef, res RepoResult, historySince time.Time, halt *error) RepoResult {
+// A returned error is ErrInstallationGone, which aborts the whole sync; every
+// other failure is recorded in the result's Err.
+func (m *Manager) complete(ctx context.Context, installationID int64, repo RepoRef, res RepoResult, historySince time.Time, halt *error) (RepoResult, error) {
 	if res.Err != nil {
-		return res
+		return res, nil
 	}
 	if res.HasMoreOpen {
 		if *halt != nil {
 			res.Err = *halt
-			return res
+			return res, nil
 		}
 		all, err := FetchAllOpen(ctx, m.client, installationID, repo)
+		if errors.Is(err, ErrInstallationGone) {
+			return res, err
+		}
 		if err != nil {
 			m.noteRateLimit(installationID, err, halt)
 			res.Err = err
-			return res
+			return res, nil
 		}
 		res.Open = all
 	}
 	if historySince.IsZero() {
-		return res
+		return res, nil
 	}
 	if *halt != nil {
 		res.Err = *halt
-		return res
+		return res, nil
 	}
 	history, err := FetchHistory(ctx, m.client, installationID, repo, historySince)
+	if errors.Is(err, ErrInstallationGone) {
+		return res, err
+	}
 	if err != nil {
 		m.noteRateLimit(installationID, err, halt)
 		res.Err = err
-		return res
+		return res, nil
 	}
 	seen := make(map[int]bool, len(res.Recent))
 	for _, pr := range res.Recent {
@@ -207,7 +226,7 @@ func (m *Manager) complete(ctx context.Context, installationID int64, repo RepoR
 			res.Recent = append(res.Recent, pr)
 		}
 	}
-	return res
+	return res, nil
 }
 
 func (m *Manager) noteRateLimit(installationID int64, err error, halt *error) {
@@ -219,15 +238,18 @@ func (m *Manager) noteRateLimit(installationID int64, err error, halt *error) {
 }
 
 // writeRepo upserts the repo's pull requests into one workspace. Only after a
-// clean fetch are stored open rows that GitHub no longer lists closed.
+// clean fetch are stored open rows that GitHub no longer lists closed. changed
+// reports a new row, a content change or a row closed; a refresh that only
+// bumps synced_at does not count.
 func (m *Manager) writeRepo(ctx context.Context, ws pgtype.UUID, installationID int64, repo RepoRef, res RepoResult) (changed bool, err error) {
 	openNow := make(map[int32]bool, len(res.Open))
 	for _, list := range [][]PullRequest{res.Open, res.Recent} {
 		for _, pr := range list {
-			if _, err := m.queries.UpsertPRHubPullRequest(ctx, upsertParams(ws, installationID, pr)); err != nil {
+			row, err := m.queries.UpsertPRHubPullRequest(ctx, upsertParams(ws, installationID, pr))
+			if err != nil {
 				return changed, err
 			}
-			changed = true
+			changed = changed || row.Changed
 		}
 	}
 	if res.Err != nil {

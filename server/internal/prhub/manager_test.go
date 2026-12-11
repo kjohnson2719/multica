@@ -40,10 +40,16 @@ type fakeGitHub struct {
 	repos    map[string]*fakeRepo
 	status   int // when set, every GraphQL call answers with this status
 	retry    string
+	graphql  atomic.Int32 // every /graphql request, whatever the answer
 	batches  atomic.Int32
 	paged    atomic.Int32
 	mintGone bool
-	batchHit chan struct{}
+	// goneOnPaged makes a paged query answer 401 and every later token mint
+	// 404, so the client reports the installation gone mid-sync.
+	goneOnPaged bool
+	// lowBudget reports 10% of the rate budget left on every API response.
+	lowBudget bool
+	batchHit  chan struct{}
 }
 
 var aliasRe = regexp.MustCompile(`r(\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\)`)
@@ -65,6 +71,10 @@ func (f *fakeGitHub) set(full string, r *fakeRepo) {
 func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.lowBudget {
+		w.Header().Set("X-RateLimit-Limit", "1000")
+		w.Header().Set("X-RateLimit-Remaining", "100")
+	}
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/app/installations/"):
 		if f.mintGone {
@@ -81,6 +91,7 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		slices.Sort(names)
 		_, _ = w.Write([]byte(`{"repositories":[` + strings.Join(names, ",") + `]}`))
 	case r.URL.Path == "/graphql":
+		f.graphql.Add(1)
 		var body struct {
 			Query     string         `json:"query"`
 			Variables map[string]any `json:"variables"`
@@ -104,6 +115,11 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.paged.Add(1)
+		if f.goneOnPaged {
+			f.mintGone = true
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		full := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"])
 		repo := f.repos[full]
 		var nodes []string
@@ -421,11 +437,16 @@ func TestSyncRateLimitPausesInstallation(t *testing.T) {
 	if got := m.pauseFor(inst); got != 120*time.Second {
 		t.Fatalf("pause = %v, want 120s", got)
 	}
-	// The second batch is not sent once the first is rate limited.
+	// Twelve repos make two batches; the second is not sent once the first is
+	// rate limited.
+	if n := fake.graphql.Load(); n != 1 {
+		t.Fatalf("GraphQL requests = %d, want 1", n)
+	}
+	// Nothing is sent while the installation is paused.
 	fake.status = 0
 	m.SyncRepos(context.Background(), inst, repos[:1])
-	if fake.batches.Load() != 0 {
-		t.Fatalf("batches sent while paused = %d", fake.batches.Load())
+	if n := fake.graphql.Load(); n != 1 {
+		t.Fatalf("GraphQL requests while paused = %d, want 1", n)
 	}
 }
 
@@ -583,5 +604,235 @@ func TestNilAndDisabledManagerAreNoops(t *testing.T) {
 				t.Fatalf("StaleRepos = %v", got)
 			}
 		})
+	}
+}
+
+func TestSyncIdenticalDataNotifiesOnce(t *testing.T) {
+	q, pool := newTestQueries(t)
+	inst := randomInstallationID()
+	bindInstallation(t, pool, inst)
+	fake, client := newFakeGitHub(t)
+	updated := time.Now().Add(-time.Hour)
+	fake.set("acme/api", &fakeRepo{open: []string{prNode(1, "OPEN", updated)}})
+
+	rec := newChangeRecorder()
+	m := NewManager(client, q, rec.fn)
+	ctx := context.Background()
+	m.SyncRepos(ctx, inst, []RepoRef{acmeAPI})
+	m.SyncRepos(ctx, inst, []RepoRef{acmeAPI})
+	if rec.count() != 1 {
+		t.Fatalf("onChanged calls after two identical syncs = %d, want 1", rec.count())
+	}
+	fake.set("acme/api", &fakeRepo{open: []string{prNode(1, "OPEN", updated.Add(time.Minute))}})
+	m.SyncRepos(ctx, inst, []RepoRef{acmeAPI})
+	if rec.count() != 2 {
+		t.Fatalf("onChanged calls after a content change = %d, want 2", rec.count())
+	}
+}
+
+func TestSyncGoneWhilePagingTouchesNothing(t *testing.T) {
+	q, pool := newTestQueries(t)
+	inst := randomInstallationID()
+	ws := bindInstallation(t, pool, inst)
+	seedOpen(t, q, ws, inst, "acme/web", 9)
+	fake, client := newFakeGitHub(t)
+	now := time.Now()
+	fake.set("acme/api", &fakeRepo{open: []string{prNode(1, "OPEN", now), prNode(2, "OPEN", now)}, hasMore: true})
+	fake.set("acme/web", &fakeRepo{})
+	fake.goneOnPaged = true
+
+	rec := newChangeRecorder()
+	m := NewManager(client, q, rec.fn)
+	res := m.SyncRepos(context.Background(), inst, []RepoRef{acmeAPI, acmeWeb})
+	if len(res) != 0 {
+		t.Fatalf("results = %v, want none", res)
+	}
+	if _, ok := getRow(t, q, ws, "acme/api", 1); ok {
+		t.Fatal("first-page row was written for a gone installation")
+	}
+	if row, _ := getRow(t, q, ws, "acme/web", 9); row.State != "open" {
+		t.Fatalf("acme/web row changed: %+v", row)
+	}
+	if rec.count() != 0 || len(m.StaleRepos(ws)) != 0 {
+		t.Fatalf("onChanged=%d stale=%v", rec.count(), m.StaleRepos(ws))
+	}
+}
+
+func TestBackfillPartialFailureRecordsAndSweepsNext(t *testing.T) {
+	q, pool := newTestQueries(t)
+	inst := randomInstallationID()
+	ws := bindInstallation(t, pool, inst)
+	fake, client := newFakeGitHub(t)
+	now := time.Now()
+	fake.set("acme/api", &fakeRepo{history: []string{prNode(2, "MERGED", now.Add(-time.Hour))}})
+	fake.set("acme/web", &fakeRepo{fail: true})
+
+	m := NewManager(client, q, nil)
+	ctx := context.Background()
+	if err := m.Backfill(ctx, inst); err != nil {
+		t.Fatalf("Backfill: %v", err)
+	}
+	st, err := q.GetPRHubSyncState(ctx, inst)
+	if err != nil || !st.BackfilledAt.Valid {
+		t.Fatalf("backfilled_at not recorded: %+v, %v", st, err)
+	}
+	if _, ok := getRow(t, q, ws, "acme/api", 2); !ok {
+		t.Fatal("history of the reachable repo is missing")
+	}
+	if got := m.StaleRepos(ws); !slices.Equal(got, []string{"acme/web"}) {
+		t.Fatalf("StaleRepos = %v, want [acme/web]", got)
+	}
+
+	// The next tick sweeps the installation instead of backfilling it again.
+	m.sweepAll(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.queued[job{kind: jobSweep, installationID: inst}] {
+		t.Fatal("sweep not queued")
+	}
+	if m.queued[job{kind: jobBackfill, installationID: inst}] {
+		t.Fatal("backfill queued again")
+	}
+}
+
+func TestBackfillRateLimitedIsNotRecorded(t *testing.T) {
+	q, pool := newTestQueries(t)
+	inst := randomInstallationID()
+	bindInstallation(t, pool, inst)
+	fake, client := newFakeGitHub(t)
+	fake.set("acme/api", &fakeRepo{})
+	fake.status = http.StatusTooManyRequests
+	fake.retry = "60"
+
+	m := NewManager(client, q, nil)
+	if err := m.Backfill(context.Background(), inst); err == nil {
+		t.Fatal("Backfill succeeded under a rate limit")
+	}
+	if st, err := q.GetPRHubSyncState(context.Background(), inst); err == nil && st.BackfilledAt.Valid {
+		t.Fatal("backfilled_at recorded although the history pass did not run")
+	}
+}
+
+func TestBackfillJobWaitsForRateBudget(t *testing.T) {
+	q, pool := newTestQueries(t)
+	ctx := context.Background()
+	for name, setup := range map[string]func(*Manager, *fakeGitHub, int64){
+		"paused": func(m *Manager, _ *fakeGitHub, inst int64) { m.pause(inst, time.Minute) },
+		"low budget": func(m *Manager, f *fakeGitHub, inst int64) {
+			f.lowBudget = true
+			if _, err := m.client.GraphQL(ctx, inst, "query { viewer { login } }", nil); err != nil {
+				t.Fatalf("prime budget: %v", err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inst := randomInstallationID()
+			bindInstallation(t, pool, inst)
+			fake, client := newFakeGitHub(t)
+			fake.set("acme/api", &fakeRepo{open: []string{prNode(1, "OPEN", time.Now())}})
+			m := NewManager(client, q, nil)
+			setup(m, fake, inst)
+			before := fake.graphql.Load()
+
+			m.run(ctx, job{kind: jobBackfill, installationID: inst})
+			if n := fake.graphql.Load() - before; n != 0 {
+				t.Fatalf("GraphQL requests = %d, want 0", n)
+			}
+			if st, err := q.GetPRHubSyncState(ctx, inst); err == nil && st.BackfilledAt.Valid {
+				t.Fatal("backfill ran")
+			}
+		})
+	}
+}
+
+func TestNotifyInstallationBackfillsOnlyWhenUnset(t *testing.T) {
+	q, pool := newTestQueries(t)
+	ctx := context.Background()
+	_, client := newFakeGitHub(t)
+	m := NewManager(client, q, nil)
+	body := func(inst int64) []byte {
+		return []byte(fmt.Sprintf(`{"action":"unsuspend","installation":{"id":%d}}`, inst))
+	}
+
+	fresh := randomInstallationID()
+	bindInstallation(t, pool, fresh)
+	m.Notify(ctx, "installation", body(fresh))
+
+	done := randomInstallationID()
+	bindInstallation(t, pool, done)
+	if err := q.UpsertPRHubSyncState(ctx, db.UpsertPRHubSyncStateParams{
+		InstallationID: done, BackfilledAt: ts(time.Now()),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.Notify(ctx, "installation", body(done))
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.queued[job{kind: jobBackfill, installationID: fresh}] {
+		t.Fatal("unbackfilled installation was not queued")
+	}
+	if m.queued[job{kind: jobBackfill, installationID: done}] {
+		t.Fatal("backfilled installation was queued again")
+	}
+}
+
+func TestSyncRepoInFlightIsSkippedAndRetried(t *testing.T) {
+	q, pool := newTestQueries(t)
+	inst := randomInstallationID()
+	bindInstallation(t, pool, inst)
+	fake, client := newFakeGitHub(t)
+	fake.set("acme/api", &fakeRepo{})
+	fake.set("acme/web", &fakeRepo{})
+
+	m := NewManager(client, q, nil)
+	k := repoKey{installationID: inst, repo: acmeAPI}
+	m.syncing[k] = true
+	res := m.SyncRepos(context.Background(), inst, []RepoRef{acmeAPI, acmeWeb})
+	if _, ok := res[acmeAPI]; ok {
+		t.Fatalf("in-flight repo synced again: %v", res)
+	}
+	if _, ok := res[acmeWeb]; !ok {
+		t.Fatalf("other repo missing from result: %v", res)
+	}
+	m.mu.Lock()
+	again := m.again[k]
+	m.mu.Unlock()
+	if !again {
+		t.Fatal("in-flight repo not flagged to sync again")
+	}
+
+	m.release(inst, []RepoRef{acmeAPI})
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.syncing[k] || m.again[k] {
+		t.Fatalf("claim not released: syncing=%v again=%v", m.syncing[k], m.again[k])
+	}
+	if !m.queued[job{kind: jobRepo, installationID: inst, repo: acmeAPI}] {
+		t.Fatal("follow-up repo sync not queued")
+	}
+}
+
+func TestRequestSweepIfStaleHonoursRecentFullSync(t *testing.T) {
+	q, pool := newTestQueries(t)
+	inst := randomInstallationID()
+	ws := bindInstallation(t, pool, inst)
+	ctx := context.Background()
+	// The installation has no pull requests, so the workspace has no rows,
+	// but it was fully synced moments ago.
+	if err := q.UpsertPRHubSyncState(ctx, db.UpsertPRHubSyncStateParams{
+		InstallationID: inst, LastFullSyncAt: ts(time.Now()),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, client := newFakeGitHub(t)
+	m := NewManager(client, q, nil)
+	if m.RequestSweepIfStale(ctx, ws) {
+		t.Fatal("sweep requested right after a full sync")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.queued[job{kind: jobSweep, installationID: inst}] {
+		t.Fatal("sweep queued")
 	}
 }

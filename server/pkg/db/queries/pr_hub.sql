@@ -3,45 +3,64 @@
 -- =====================
 
 -- name: UpsertPRHubPullRequest :one
-INSERT INTO pr_hub_pull_request (
-    workspace_id, installation_id, repo_owner, repo_name, number, node_id,
-    title, url, state, author_login, author_type, head_ref, head_sha, base_ref,
-    additions, deletions, changed_files, review_decision, check_status, mergeable,
-    review_requests, reviews, gh_created_at, gh_updated_at, merged_at, closed_at,
-    first_review_at, synced_at
-) VALUES (
-    $1, $2, $3, $4, $5, $6,
-    $7, $8, $9, $10, $11, $12, $13, $14,
-    $15, $16, $17, $18, $19, $20,
-    $21, $22, $23, $24, $25, $26,
-    $27, now()
+-- changed is true when the row is new or its content differs. A sync that only
+-- bumps synced_at reports false. prev reads the row as it was before this
+-- statement, since every part of a WITH query shares one snapshot.
+WITH prev AS (
+    SELECT p.state, p.title, p.head_sha, p.review_decision, p.check_status, p.mergeable,
+        p.review_requests, p.reviews, p.gh_updated_at
+    FROM pr_hub_pull_request p
+    WHERE p.workspace_id = $1 AND p.repo_owner = $3 AND p.repo_name = $4 AND p.number = $5
+), up AS (
+    INSERT INTO pr_hub_pull_request (
+        workspace_id, installation_id, repo_owner, repo_name, number, node_id,
+        title, url, state, author_login, author_type, head_ref, head_sha, base_ref,
+        additions, deletions, changed_files, review_decision, check_status, mergeable,
+        review_requests, reviews, gh_created_at, gh_updated_at, merged_at, closed_at,
+        first_review_at, synced_at
+    ) VALUES (
+        $1, $2, $3, $4, $5, $6,
+        $7, $8, $9, $10, $11, $12, $13, $14,
+        $15, $16, $17, $18, $19, $20,
+        $21, $22, $23, $24, $25, $26,
+        $27, now()
+    )
+    ON CONFLICT (workspace_id, repo_owner, repo_name, number) DO UPDATE SET
+        installation_id = EXCLUDED.installation_id,
+        node_id = EXCLUDED.node_id,
+        title = EXCLUDED.title,
+        url = EXCLUDED.url,
+        state = EXCLUDED.state,
+        author_login = EXCLUDED.author_login,
+        author_type = EXCLUDED.author_type,
+        head_ref = EXCLUDED.head_ref,
+        head_sha = EXCLUDED.head_sha,
+        base_ref = EXCLUDED.base_ref,
+        additions = EXCLUDED.additions,
+        deletions = EXCLUDED.deletions,
+        changed_files = EXCLUDED.changed_files,
+        review_decision = EXCLUDED.review_decision,
+        check_status = EXCLUDED.check_status,
+        mergeable = EXCLUDED.mergeable,
+        review_requests = EXCLUDED.review_requests,
+        reviews = EXCLUDED.reviews,
+        gh_created_at = EXCLUDED.gh_created_at,
+        gh_updated_at = EXCLUDED.gh_updated_at,
+        merged_at = EXCLUDED.merged_at,
+        closed_at = EXCLUDED.closed_at,
+        first_review_at = EXCLUDED.first_review_at,
+        synced_at = now()
+    RETURNING *
 )
-ON CONFLICT (workspace_id, repo_owner, repo_name, number) DO UPDATE SET
-    installation_id = EXCLUDED.installation_id,
-    node_id = EXCLUDED.node_id,
-    title = EXCLUDED.title,
-    url = EXCLUDED.url,
-    state = EXCLUDED.state,
-    author_login = EXCLUDED.author_login,
-    author_type = EXCLUDED.author_type,
-    head_ref = EXCLUDED.head_ref,
-    head_sha = EXCLUDED.head_sha,
-    base_ref = EXCLUDED.base_ref,
-    additions = EXCLUDED.additions,
-    deletions = EXCLUDED.deletions,
-    changed_files = EXCLUDED.changed_files,
-    review_decision = EXCLUDED.review_decision,
-    check_status = EXCLUDED.check_status,
-    mergeable = EXCLUDED.mergeable,
-    review_requests = EXCLUDED.review_requests,
-    reviews = EXCLUDED.reviews,
-    gh_created_at = EXCLUDED.gh_created_at,
-    gh_updated_at = EXCLUDED.gh_updated_at,
-    merged_at = EXCLUDED.merged_at,
-    closed_at = EXCLUDED.closed_at,
-    first_review_at = EXCLUDED.first_review_at,
-    synced_at = now()
-RETURNING *;
+SELECT up.*, NOT EXISTS (
+    SELECT 1 FROM prev
+    WHERE (prev.state, prev.title, prev.head_sha, prev.review_decision, prev.check_status, prev.mergeable,
+           prev.review_requests, prev.reviews, prev.gh_updated_at)
+      IS NOT DISTINCT FROM
+          (up.state, up.title, up.head_sha, up.review_decision, up.check_status, up.mergeable,
+           up.review_requests, up.reviews, up.gh_updated_at)
+) AS changed
+FROM up;
 
 -- name: ListPRHubOpenPullRequests :many
 SELECT pr.* FROM pr_hub_pull_request pr
