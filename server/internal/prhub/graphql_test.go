@@ -234,3 +234,60 @@ func TestFetchHistoryStopsAtSince(t *testing.T) {
 		t.Fatalf("requests = %d, want 1", len(*seen))
 	}
 }
+
+func TestParseBatchStateFromGraphQLState(t *testing.T) {
+	row := func(state string) string {
+		return `{"id":"x","number":1,"state":"` + state + `","isDraft":true,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}`
+	}
+	body := `{"data":{"r0":{"open":{"pageInfo":{"hasNextPage":false},"nodes":[` + row("OPEN") + `]},` +
+		`"recent":{"nodes":[` + row("CLOSED") + `,` + row("MERGED") + `]}}}}`
+	api := RepoRef{"acme", "api"}
+	res := ParseBatch(json.RawMessage(body), []RepoRef{api})[api]
+	if res.Err != nil {
+		t.Fatal(res.Err)
+	}
+	if got := res.Open[0].State; got != "draft" {
+		t.Errorf("open draft state = %q, want draft", got)
+	}
+	if got := res.Recent[0].State; got != "closed" {
+		t.Errorf("closed draft state = %q, want closed", got)
+	}
+	if got := res.Recent[1].State; got != "merged" {
+		t.Errorf("merged state = %q, want merged", got)
+	}
+}
+
+func TestParseBatchNonStringPathFailsAll(t *testing.T) {
+	api, web := RepoRef{"acme", "api"}, RepoRef{"acme", "web"}
+	empty := `{"open":{"pageInfo":{"hasNextPage":false},"nodes":[]},"recent":{"nodes":[]}}`
+	body := `{"data":{"r0":` + empty + `,"r1":` + empty + `},"errors":[{"message":"boom","path":[3]}]}`
+	res := ParseBatch(json.RawMessage(body), []RepoRef{api, web})
+	if res[api].Err == nil || res[web].Err == nil {
+		t.Fatalf("both repos should fail, got %v / %v", res[api].Err, res[web].Err)
+	}
+}
+
+func TestParseBatchDeepPathFailsOnlyThatRepo(t *testing.T) {
+	api, web := RepoRef{"acme", "api"}, RepoRef{"acme", "web"}
+	empty := `{"open":{"pageInfo":{"hasNextPage":false},"nodes":[]},"recent":{"nodes":[]}}`
+	body := `{"data":{"r0":` + empty + `,"r1":` + empty + `},` +
+		`"errors":[{"message":"boom","path":["r0","open","nodes",3,"mergeable"]}]}`
+	res := ParseBatch(json.RawMessage(body), []RepoRef{api, web})
+	if res[api].Err == nil {
+		t.Error("r0 should fail")
+	}
+	if res[web].Err != nil {
+		t.Errorf("r1 should be clean, got %v", res[web].Err)
+	}
+}
+
+func TestParseBatchNullAuthorReviewCounts(t *testing.T) {
+	body := `{"data":{"r0":{"open":{"pageInfo":{"hasNextPage":false},"nodes":[` +
+		`{"id":"x","number":1,"state":"OPEN","isDraft":false,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z",` +
+		`"author":null,"reviews":{"nodes":[{"submittedAt":"2026-01-02T00:00:00Z","author":null}]}}]},"recent":{"nodes":[]}}}}`
+	api := RepoRef{"acme", "api"}
+	res := ParseBatch(json.RawMessage(body), []RepoRef{api})[api]
+	if res.Err != nil || len(res.Open) != 1 || res.Open[0].FirstReviewAt == nil {
+		t.Fatalf("null-author review should count: %+v", res)
+	}
+}

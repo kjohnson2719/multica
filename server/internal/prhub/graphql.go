@@ -145,7 +145,7 @@ func (r *rawPR) toPullRequest(repo RepoRef) PullRequest {
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, MergedAt: r.MergedAt, ClosedAt: r.ClosedAt,
 		AuthorType: "User",
 	}
-	if r.IsDraft {
+	if r.IsDraft && r.State == "OPEN" {
 		pr.State = "draft"
 	}
 	if r.Author != nil {
@@ -211,7 +211,7 @@ func (r *rawPR) toPullRequest(repo RepoRef) PullRequest {
 		if n.Author != nil {
 			login = n.Author.Login
 		}
-		if login == pr.AuthorLogin {
+		if login != "" && login == pr.AuthorLogin {
 			continue
 		}
 		t := *n.SubmittedAt
@@ -286,12 +286,19 @@ func ParseBatch(raw json.RawMessage, repos []RepoRef) map[RepoRef]RepoResult {
 		return failAll(errors.New("unexpected GitHub response"))
 	}
 
+	// An error is attributed to the repo named by path[0]. Any error under a
+	// repo's alias, even a deep field-level one, fails that whole repo rather
+	// than returning a partial list. An error with no usable alias fails the
+	// whole batch.
 	failed := map[string]string{}
 	for _, e := range resp.Errors {
 		if len(e.Path) == 0 {
 			return failAll(fmt.Errorf("github graphql: %s", e.Message))
 		}
-		alias, _ := e.Path[0].(string)
+		alias, ok := e.Path[0].(string)
+		if !ok {
+			return failAll(fmt.Errorf("github graphql: %s", e.Message))
+		}
 		failed[alias] = e.Message
 	}
 
