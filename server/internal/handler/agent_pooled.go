@@ -86,6 +86,14 @@ func (h *Handler) resolvePoolTool(ctx context.Context, w http.ResponseWriter, wo
 			writeError(w, http.StatusBadRequest, "pool_provider must not be blank")
 			return poolTool{}, false
 		}
+		// Only a built-in CLI a daemon can register on a machine (a protocol
+		// family in SupportedTypes, or a built-in runtime identity such as
+		// omp) can ever back a pool runtime. Cloud-only providers (qoder_cloud)
+		// and unknown strings would leave the agent with no machine at all.
+		if !agent.IsSupportedType(name) && !agent.IsBuiltinRuntime(name) {
+			writeError(w, http.StatusBadRequest, "pool_provider must be a built-in local agent CLI")
+			return poolTool{}, false
+		}
 		return poolTool{Provider: pgtype.Text{String: name, Valid: true}, ProviderName: name}, true
 	}
 	id, ok := parseUUIDOrBadRequest(w, *profileID, "pool_runtime_profile_id")

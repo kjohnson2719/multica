@@ -173,6 +173,37 @@ func TestCreatePooledAgentRequiresOneTool(t *testing.T) {
 	}
 }
 
+// pool_provider must name a built-in CLI a daemon can register locally: a
+// cloud-only provider or an unknown string would leave the agent with no
+// machine that could ever run it.
+func TestPooledProviderMustBeLocalBuiltin(t *testing.T) {
+	requireHandlerDB(t)
+	withFeatureFlag(t, testHandler, featureflags.AgentPoolsV1, true)
+
+	for _, provider := range []string{"qoder_cloud", "no-such-cli", "Claude"} {
+		createAgentAs(t, map[string]any{
+			"name":           "Pooled bad provider " + uuid.NewString(),
+			"placement_mode": "pooled",
+			"pool_provider":  provider,
+		}).Want(http.StatusBadRequest)
+	}
+	for _, provider := range []string{"codex", "omp", "qoderclicn"} {
+		var resp AgentResponse
+		createAgentAs(t, map[string]any{
+			"name":           "Pooled good provider " + uuid.NewString(),
+			"placement_mode": "pooled",
+			"pool_provider":  provider,
+		}).Want(http.StatusCreated).JSON(&resp)
+		deleteAgentOnCleanup(t, resp.ID)
+		if provider == "codex" {
+			patchAgent(t, resp.ID, map[string]any{"pool_provider": "qoder_cloud"}).Want(http.StatusBadRequest)
+			if got := readAgentPlacement(t, resp.ID); got.provider != "codex" {
+				t.Fatalf("provider after refused patch = %q, want codex", got.provider)
+			}
+		}
+	}
+}
+
 func TestUpdateBoundToPooledClearsRuntimeKeepsQueued(t *testing.T) {
 	requireHandlerDB(t)
 	runtimeID := poolMachine(t, "Bound to pooled runtime", "claude", "none", testUserID, "online")
@@ -282,7 +313,7 @@ func TestUpdateBoundToPooledStampsQueuedPlacement(t *testing.T) {
 
 func TestUpdatePooledToolRelocatesIneligibleQueued(t *testing.T) {
 	requireHandlerDB(t)
-	oldTool, newTool := pooledTestProvider(), pooledTestProvider()
+	oldTool, newTool := pooledTestProvider(), "zcode" // the new tool goes through the API: a real CLI
 	oldRuntime := poolMachine(t, "Pooled tool old", oldTool, "team", testUserID, "online")
 	newRuntime := poolMachine(t, "Pooled tool new", newTool, "team", testUserID, "online")
 	agentID := dbfx.Agent(t, "Pooled tool change "+uuid.NewString(), "", testutil.Cols{
@@ -313,7 +344,7 @@ func taskMoveReason(t *testing.T, taskID string) string {
 // tool instead of being stranded on the old one.
 func TestUpdatePooledToolRelocatesWithinSameMachine(t *testing.T) {
 	requireHandlerDB(t)
-	oldTool, newTool := pooledTestProvider(), pooledTestProvider()
+	oldTool, newTool := pooledTestProvider(), "zeroclaw" // the new tool goes through the API: a real CLI
 	daemonID := "pool-agent-solo-" + uuid.NewString()
 	oldRuntime := poolMachineOn(t, daemonID, "Pooled solo old", oldTool, "team", testUserID, "online")
 	newRuntime := poolMachineOn(t, daemonID, "Pooled solo new", newTool, "team", testUserID, "online")
