@@ -1,0 +1,355 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/multica-ai/multica/server/internal/util"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
+)
+
+const (
+	// poolHomeOfflineGrace is how long a task placed on its home runtime waits
+	// for that machine to come back before it is re-placed with a fresh session.
+	poolHomeOfflineGrace = 10 * time.Minute
+	// poolOfflineGrace rides out heartbeat flaps for every other placement.
+	poolOfflineGrace = 60 * time.Second
+	// poolBusyWait is how long a team placement waits on a full machine before
+	// it moves to a team machine with a free slot.
+	poolBusyWait = 60 * time.Second
+)
+
+// Rebalance move reasons, recorded in placement.move_reason.
+const (
+	rebalanceReasonIneligible  = "ineligible"
+	rebalanceReasonHomeOffline = "home_offline"
+	rebalanceReasonOffline     = "offline"
+	rebalanceReasonBusy        = "busy"
+)
+
+var errPoolRebalanceNoTx = errors.New("pool rebalance needs a transaction starter")
+
+// RebalanceCandidate is one queued pooled task with the facts the rebalancer
+// decides on. QueuedSince is Placement.PlacedAt.
+type RebalanceCandidate struct {
+	TaskID, AgentID, RuntimeID     pgtype.UUID
+	DaemonID                       string
+	Placement                      TaskPlacement
+	QueuedSince                    time.Time
+	RuntimeOnline                  bool
+	RuntimeLastSeen                time.Time
+	StillEligible                  bool
+	MachineActive, MachineCapacity int
+	FreeTeamCapacityElsewhere      bool
+}
+
+// rebalanceAction decides whether a queued pooled task should move. Rules, in
+// order: an ineligible runtime moves at once; an offline runtime moves after
+// its grace (10 minutes for a home-runtime placement, 60 seconds otherwise);
+// a team placement that waited 60 seconds on a full machine moves when another
+// team machine has a free slot. Home-runtime and personal placements never
+// move for busyness. A parked task's runtime is offline, so the offline rule
+// also unparks it once something is online. Every move excludes the current
+// machine.
+func rebalanceAction(c RebalanceCandidate, now time.Time) (move bool, reason string, excludeCurrentDaemon bool) {
+	if !c.StillEligible {
+		return true, rebalanceReasonIneligible, true
+	}
+	if !c.RuntimeOnline {
+		offline := now.Sub(c.RuntimeLastSeen)
+		if c.Placement.Rule == PlacementHomeRuntime {
+			if offline >= poolHomeOfflineGrace {
+				return true, rebalanceReasonHomeOffline, true
+			}
+			return false, "", false
+		}
+		if offline >= poolOfflineGrace {
+			return true, rebalanceReasonOffline, true
+		}
+		return false, "", false
+	}
+	if c.Placement.Rule == PlacementTeam &&
+		now.Sub(c.QueuedSince) >= poolBusyWait &&
+		c.MachineActive >= c.MachineCapacity &&
+		c.FreeTeamCapacityElsewhere {
+		return true, rebalanceReasonBusy, true
+	}
+	return false, "", false
+}
+
+// storedPlacement decodes a task's placement. A task with none (queued before
+// its agent switched to pooled) reads as a team placement made at createdAt.
+func storedPlacement(raw []byte, createdAt time.Time) TaskPlacement {
+	var p TaskPlacement
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &p)
+	}
+	if p.Rule == "" {
+		p.Rule = PlacementTeam
+	}
+	if p.PlacedAt.IsZero() {
+		p.PlacedAt = createdAt
+	}
+	return p
+}
+
+// pooledMove is one attempted re-placement of a queued pooled task.
+type pooledMove struct {
+	TaskID, AgentID, RuntimeID    pgtype.UUID
+	IssueID, ChatSessionID, DocID pgtype.UUID
+	// PoolOriginator is the task's stored pool originator
+	// (placementPoolOriginator): it decides which personal machines the new
+	// placement may use and is carried over to it. Invalid means team only.
+	PoolOriginator pgtype.UUID
+	// Exclude re-places with a fresh session away from ExcludeDaemonIDs.
+	Exclude          bool
+	ExcludeDaemonIDs []string
+	Reason           string
+	// AllowPark lets the move land on an offline machine. Without it a move
+	// that could only park the task again leaves it where it is.
+	AllowPark bool
+}
+
+// movePooledQueuedTask re-places one queued pooled task and moves it with a
+// compare-and-set. It returns the new runtime, or an invalid UUID when the task
+// stays: a claim or another move won, the agent is no longer pooled, or no
+// other machine qualifies.
+//
+// Lock order (MUL-9501): the agent row first (LockAgentForTaskEnqueue, the
+// enqueue lock, which waits out a claim's FOR UPDATE and an UpdateAgent
+// rebind), then the task row in the CAS update. Placement reads take no locks.
+func (s *TaskService) movePooledQueuedTask(ctx context.Context, m pooledMove, now time.Time) (pgtype.UUID, error) {
+	var moved pgtype.UUID
+	var rule PlacementRule
+	err := s.runInTx(ctx, func(q *db.Queries) error {
+		if _, err := q.LockAgentForTaskEnqueue(ctx, m.AgentID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return fmt.Errorf("lock agent: %w", err)
+		}
+		agent, err := q.GetAgent(ctx, m.AgentID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return fmt.Errorf("load agent: %w", err)
+		}
+		if agent.PlacementMode != "pooled" {
+			return nil
+		}
+
+		poolOriginator := m.PoolOriginator
+		scope := PlacementScope{
+			IssueID:          m.IssueID,
+			ChatSessionID:    m.ChatSessionID,
+			DocID:            m.DocID,
+			OriginatorUserID: poolOriginator,
+			FreshSession:     m.Exclude,
+		}
+		if m.Exclude {
+			scope.ExcludeDaemonIDs = m.ExcludeDaemonIDs
+		}
+		d, err := s.placePooledTask(ctx, q, agent, scope)
+		if isPlacementErr(err) {
+			slog.Info("pooled task stays: no other machine qualifies",
+				"task_id", util.UUIDToString(m.TaskID), "runtime_id", util.UUIDToString(m.RuntimeID),
+				"reason", m.Reason, "error", err)
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("re-place task: %w", err)
+		}
+		if d.RuntimeID == m.RuntimeID {
+			return nil
+		}
+		if d.Rule == PlacementParked && !m.AllowPark {
+			return nil
+		}
+
+		placement := TaskPlacement{
+			Rule:       d.Rule,
+			PlacedAt:   now.UTC(),
+			MovedFrom:  util.UUIDToString(m.RuntimeID),
+			MoveReason: m.Reason,
+		}
+		if poolOriginator.Valid {
+			placement.PoolOriginator = util.UUIDToString(poolOriginator)
+		}
+		payload, err := json.Marshal(placement)
+		if err != nil {
+			return err
+		}
+		n, err := q.MovePooledQueuedTask(ctx, db.MovePooledQueuedTaskParams{
+			ID:           m.TaskID,
+			OldRuntimeID: m.RuntimeID,
+			NewRuntimeID: d.RuntimeID,
+			Placement:    payload,
+		})
+		if err != nil {
+			return fmt.Errorf("move task: %w", err)
+		}
+		if n == 0 {
+			// A claim (or another move) got there first.
+			return nil
+		}
+		moved, rule = d.RuntimeID, d.Rule
+		return nil
+	})
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	if !moved.Valid {
+		return pgtype.UUID{}, nil
+	}
+	taskID := util.UUIDToString(m.TaskID)
+	slog.Info("pooled task moved",
+		"task_id", taskID,
+		"agent_id", util.UUIDToString(m.AgentID),
+		"from_runtime_id", util.UUIDToString(m.RuntimeID),
+		"to_runtime_id", util.UUIDToString(moved),
+		"rule", string(rule),
+		"reason", m.Reason,
+	)
+	s.notifyRuntimeMayHaveWork(moved, taskID)
+	return moved, nil
+}
+
+// RebalancePooledQueue moves stranded queued pooled tasks: up to limit
+// candidates per round. A task no other machine can take stays where it is;
+// one task's error is logged and the round continues.
+func (s *TaskService) RebalancePooledQueue(ctx context.Context, now time.Time, limit int) (moved int, err error) {
+	return s.rebalancePooledQueue(ctx, now, limit, pgtype.UUID{})
+}
+
+// rebalancePooledQueue is RebalancePooledQueue, optionally limited to one
+// workspace (tests use that to stay within their own fixture rows).
+func (s *TaskService) rebalancePooledQueue(ctx context.Context, now time.Time, limit int, workspaceID pgtype.UUID) (int, error) {
+	if s.TxStarter == nil {
+		return 0, errPoolRebalanceNoTx
+	}
+	rows, err := s.Queries.ListPooledQueuedTasksForRebalance(ctx, db.ListPooledQueuedTasksForRebalanceParams{
+		WorkspaceID:       workspaceID,
+		HomeOfflineBefore: pgtype.Timestamptz{Time: now.Add(-poolHomeOfflineGrace), Valid: true},
+		OfflineBefore:     pgtype.Timestamptz{Time: now.Add(-poolOfflineGrace), Valid: true},
+		BusyBefore:        pgtype.Timestamptz{Time: now.Add(-poolBusyWait), Valid: true},
+		RowLimit:          int32(limit),
+	})
+	if err != nil {
+		return 0, fmt.Errorf("list rebalance candidates: %w", err)
+	}
+
+	moved := 0
+	var errs []error
+	for _, r := range rows {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
+		placement := storedPlacement(r.Placement, r.CreatedAt.Time)
+		c := RebalanceCandidate{
+			TaskID:                    r.TaskID,
+			AgentID:                   r.AgentID,
+			RuntimeID:                 r.RuntimeID,
+			DaemonID:                  r.DaemonID,
+			Placement:                 placement,
+			QueuedSince:               placement.PlacedAt,
+			RuntimeOnline:             r.RuntimeOnline,
+			RuntimeLastSeen:           r.RuntimeLastSeen.Time,
+			StillEligible:             r.StillEligible,
+			MachineActive:             int(r.MachineActive),
+			MachineCapacity:           int(r.MachineCapacity),
+			FreeTeamCapacityElsewhere: r.FreeTeamCapacityElsewhere,
+		}
+		move, reason, exclude := rebalanceAction(c, now)
+		if !move {
+			continue
+		}
+		m := pooledMove{
+			TaskID:         r.TaskID,
+			AgentID:        r.AgentID,
+			RuntimeID:      r.RuntimeID,
+			IssueID:        r.IssueID,
+			ChatSessionID:  r.ChatSessionID,
+			DocID:          r.DocID,
+			PoolOriginator: placementPoolOriginator(r.Placement),
+			Exclude:        exclude,
+			Reason:         reason,
+			// Re-parking only helps a task whose current runtime can never run it.
+			AllowPark: reason == rebalanceReasonIneligible,
+		}
+		if exclude && r.DaemonID != "" {
+			m.ExcludeDaemonIDs = []string{r.DaemonID}
+		}
+		to, err := s.movePooledQueuedTask(ctx, m, now)
+		if err != nil {
+			slog.Warn("pooled task rebalance failed", "task_id", util.UUIDToString(r.TaskID), "reason", reason, "error", err)
+			errs = append(errs, err)
+			continue
+		}
+		if to.Valid {
+			moved++
+		}
+	}
+	return moved, errors.Join(errs...)
+}
+
+// RelocatePooledQueuedTasks moves every queued pooled task on runtimeIDs to
+// another machine, excluding the machines behind all of those runtimes, and
+// records reason on each move. A task no other machine can take stays where it
+// is; the caller decides what happens to it next. Run it outside the caller's
+// own transaction: each move takes the agent lock in its own transaction.
+func (s *TaskService) RelocatePooledQueuedTasks(ctx context.Context, runtimeIDs []pgtype.UUID, reason string) (moved int, err error) {
+	if s.TxStarter == nil {
+		return 0, errPoolRebalanceNoTx
+	}
+	if len(runtimeIDs) == 0 {
+		return 0, nil
+	}
+	daemonIDs, err := s.Queries.ListRuntimeDaemonIDs(ctx, runtimeIDs)
+	if err != nil {
+		return 0, fmt.Errorf("list relocated machines: %w", err)
+	}
+	rows, err := s.Queries.ListPooledQueuedTasksOnRuntimes(ctx, runtimeIDs)
+	if err != nil {
+		return 0, fmt.Errorf("list queued pooled tasks: %w", err)
+	}
+	now := time.Now()
+	var errs []error
+	for _, r := range rows {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
+		to, err := s.movePooledQueuedTask(ctx, pooledMove{
+			TaskID:           r.TaskID,
+			AgentID:          r.AgentID,
+			RuntimeID:        r.RuntimeID,
+			IssueID:          r.IssueID,
+			ChatSessionID:    r.ChatSessionID,
+			DocID:            r.DocID,
+			PoolOriginator:   placementPoolOriginator(r.Placement),
+			Exclude:          true,
+			ExcludeDaemonIDs: daemonIDs,
+			Reason:           reason,
+			// The runtime is leaving: parking elsewhere beats staying.
+			AllowPark: true,
+		}, now)
+		if err != nil {
+			slog.Warn("pooled task relocation failed", "task_id", util.UUIDToString(r.TaskID), "reason", reason, "error", err)
+			errs = append(errs, err)
+			continue
+		}
+		if to.Valid {
+			moved++
+		}
+	}
+	return moved, errors.Join(errs...)
+}

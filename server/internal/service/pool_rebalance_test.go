@@ -1,0 +1,424 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/internal/util"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
+)
+
+// ---- pure rebalanceAction tests ----
+
+var rebalanceNow = time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+
+func onlineCandidate(rule PlacementRule) RebalanceCandidate {
+	return RebalanceCandidate{
+		Placement:       TaskPlacement{Rule: rule, PlacedAt: rebalanceNow},
+		QueuedSince:     rebalanceNow,
+		RuntimeOnline:   true,
+		RuntimeLastSeen: rebalanceNow,
+		StillEligible:   true,
+		MachineCapacity: 4,
+	}
+}
+
+func offlineFor(rule PlacementRule, d time.Duration) RebalanceCandidate {
+	c := onlineCandidate(rule)
+	c.RuntimeOnline = false
+	c.RuntimeLastSeen = rebalanceNow.Add(-d)
+	return c
+}
+
+func busyFor(rule PlacementRule, waited time.Duration) RebalanceCandidate {
+	c := onlineCandidate(rule)
+	c.QueuedSince = rebalanceNow.Add(-waited)
+	c.Placement.PlacedAt = c.QueuedSince
+	c.MachineActive = 4
+	c.MachineCapacity = 4
+	c.FreeTeamCapacityElsewhere = true
+	return c
+}
+
+func assertAction(t *testing.T, c RebalanceCandidate, wantMove bool, wantReason string) {
+	t.Helper()
+	move, reason, exclude := rebalanceAction(c, rebalanceNow)
+	if move != wantMove || reason != wantReason {
+		t.Fatalf("rebalanceAction = (%v, %q), want (%v, %q)", move, reason, wantMove, wantReason)
+	}
+	if move && !exclude {
+		t.Fatalf("a %q move must exclude the current daemon", reason)
+	}
+}
+
+func TestRebalanceActionHomeWaitsUnderTenMinutes(t *testing.T) {
+	assertAction(t, offlineFor(PlacementHomeRuntime, 9*time.Minute+59*time.Second), false, "")
+	assertAction(t, offlineFor(PlacementHomeRuntime, 2*time.Minute), false, "")
+}
+
+func TestRebalanceActionHomeMovesAfterTenMinutes(t *testing.T) {
+	assertAction(t, offlineFor(PlacementHomeRuntime, 10*time.Minute), true, "home_offline")
+	assertAction(t, offlineFor(PlacementHomeRuntime, time.Hour), true, "home_offline")
+}
+
+func TestRebalanceActionPersonalOffline60s(t *testing.T) {
+	assertAction(t, offlineFor(PlacementPersonal, 59*time.Second), false, "")
+	assertAction(t, offlineFor(PlacementPersonal, 60*time.Second), true, "offline")
+	// Team and parked placements share the short grace.
+	assertAction(t, offlineFor(PlacementTeam, 59*time.Second), false, "")
+	assertAction(t, offlineFor(PlacementTeam, 60*time.Second), true, "offline")
+	assertAction(t, offlineFor(PlacementParked, 60*time.Second), true, "offline")
+}
+
+func TestRebalanceActionTeamBusyMoves(t *testing.T) {
+	assertAction(t, busyFor(PlacementTeam, 60*time.Second), true, "busy")
+	assertAction(t, busyFor(PlacementTeam, 59*time.Second), false, "")
+
+	noRoom := busyFor(PlacementTeam, 5*time.Minute)
+	noRoom.FreeTeamCapacityElsewhere = false
+	assertAction(t, noRoom, false, "")
+
+	notFull := busyFor(PlacementTeam, 5*time.Minute)
+	notFull.MachineActive = 3
+	assertAction(t, notFull, false, "")
+}
+
+func TestRebalanceActionHomeNeverMovesForBusy(t *testing.T) {
+	assertAction(t, busyFor(PlacementHomeRuntime, time.Hour), false, "")
+}
+
+func TestRebalanceActionPersonalNeverMovesForBusy(t *testing.T) {
+	assertAction(t, busyFor(PlacementPersonal, time.Hour), false, "")
+}
+
+func TestRebalanceActionIneligibleMovesImmediately(t *testing.T) {
+	c := onlineCandidate(PlacementHomeRuntime)
+	c.StillEligible = false
+	assertAction(t, c, true, "ineligible")
+
+	off := offlineFor(PlacementPersonal, time.Second)
+	off.StillEligible = false
+	assertAction(t, off, true, "ineligible")
+}
+
+func TestRebalanceRequiresTransactions(t *testing.T) {
+	svc := &TaskService{}
+	if _, err := svc.RebalancePooledQueue(context.Background(), time.Now(), 10); err == nil {
+		t.Fatal("RebalancePooledQueue without a TxStarter must refuse")
+	}
+	if _, err := svc.RelocatePooledQueuedTasks(context.Background(), nil, "test"); err == nil {
+		t.Fatal("RelocatePooledQueuedTasks without a TxStarter must refuse")
+	}
+}
+
+// ---- DB tests ----
+
+func (p *placementFixture) workspaceUUID() pgtype.UUID {
+	return util.MustParseUUID(p.workspaceID)
+}
+
+// rebalance runs one rebalance round scoped to the fixture's workspace, so the
+// test never moves (or waits behind) other tests' rows in the shared database.
+func (p *placementFixture) rebalance(t *testing.T) int {
+	t.Helper()
+	moved, err := p.svc.rebalancePooledQueue(context.Background(), time.Now(), poolRebalanceTestLimit, p.workspaceUUID())
+	if err != nil {
+		t.Fatalf("rebalancePooledQueue: %v", err)
+	}
+	return moved
+}
+
+const poolRebalanceTestLimit = 200
+
+type taskPlacementRow struct {
+	runtimeID string
+	status    string
+	placement TaskPlacement
+	raw       []byte
+}
+
+func (p *placementFixture) taskPlacement(t *testing.T, taskID string) taskPlacementRow {
+	t.Helper()
+	var runtimeID pgtype.UUID
+	var out taskPlacementRow
+	p.fx.QueryRow(t, `SELECT runtime_id, status, placement FROM agent_task_queue WHERE id = $1`, taskID).
+		Scan(&runtimeID, &out.status, &out.raw)
+	out.runtimeID = util.UUIDToString(runtimeID)
+	if len(out.raw) > 0 {
+		if err := json.Unmarshal(out.raw, &out.placement); err != nil {
+			t.Fatalf("decode placement %s: %v", out.raw, err)
+		}
+	}
+	return out
+}
+
+func placementJSON(rule PlacementRule, placedAt time.Time, poolOriginator string) testutil.Cols {
+	body := fmt.Sprintf(`{"rule":%q,"placed_at":%q`, rule, placedAt.UTC().Format(time.RFC3339Nano))
+	if poolOriginator != "" {
+		body += fmt.Sprintf(`,"pool_originator":%q`, poolOriginator)
+	}
+	body += "}"
+	return testutil.Cols{"placement": testutil.Raw(fmt.Sprintf("'%s'::jsonb", body))}
+}
+
+func offlineSince(d time.Duration) testutil.Cols {
+	return testutil.Cols{
+		"status":       "offline",
+		"last_seen_at": testutil.Raw(fmt.Sprintf("now() - interval '%d seconds'", int(d.Seconds()))),
+	}
+}
+
+func assertMoved(t *testing.T, got taskPlacementRow, wantRuntime, from, reason string) {
+	t.Helper()
+	if got.runtimeID != wantRuntime {
+		t.Fatalf("task runtime = %s, want %s", got.runtimeID, wantRuntime)
+	}
+	if got.status != "queued" {
+		t.Fatalf("moved task status = %q, want queued", got.status)
+	}
+	if got.placement.MovedFrom != from || got.placement.MoveReason != reason {
+		t.Fatalf("placement moved_from=%q move_reason=%q, want %q/%q (raw %s)",
+			got.placement.MovedFrom, got.placement.MoveReason, from, reason, got.raw)
+	}
+	if got.placement.PlacedAt.IsZero() || time.Since(got.placement.PlacedAt) > time.Minute {
+		t.Fatalf("placement placed_at = %v, want the move time", got.placement.PlacedAt)
+	}
+}
+
+func TestRebalanceMovesIneligibleQueuedTask(t *testing.T) {
+	p := newPlacementFixture(t)
+	leaving := p.poolRuntime(t, "leaving server", "leaving")
+	staying := p.poolRuntime(t, "staying server", "staying")
+	agentID := p.pooledAgent(t, "rebalance ineligible agent")
+	taskID := p.pooledTask(t, agentID, leaving, "", placementJSON(PlacementTeam, time.Now(), ""))
+	// A healthy queued task on the staying server must not move.
+	healthy := p.pooledTask(t, agentID, staying, "", placementJSON(PlacementTeam, time.Now(), ""))
+
+	if got := p.rebalance(t); got != 0 {
+		t.Fatalf("moved %d tasks while every runtime was eligible, want 0", got)
+	}
+
+	p.fx.Exec(t, `UPDATE agent_runtime SET pool_role = 'none' WHERE id = $1`, leaving)
+	if got := p.rebalance(t); got != 1 {
+		t.Fatalf("moved %d tasks, want 1", got)
+	}
+	moved := p.taskPlacement(t, taskID)
+	assertMoved(t, moved, staying, leaving, "ineligible")
+	if moved.placement.Rule != PlacementTeam {
+		t.Fatalf("new rule = %s, want team", moved.placement.Rule)
+	}
+	if h := p.taskPlacement(t, healthy); h.runtimeID != staying || h.placement.MovedFrom != "" {
+		t.Fatalf("healthy task changed: %+v", h)
+	}
+}
+
+func TestRebalanceMovesLegacyNullPlacementTask(t *testing.T) {
+	p := newPlacementFixture(t)
+	gone := p.poolRuntime(t, "gone server", "gone", offlineSince(5*time.Minute))
+	live := p.poolRuntime(t, "live server", "live")
+	agentID := p.pooledAgent(t, "rebalance legacy agent")
+	// Queued before the agent switched to pooled: no placement JSON.
+	taskID := p.fx.Task(t, agentID, testutil.Cols{"runtime_id": gone, "issue_id": p.fx.Issue(t, "legacy work")})
+
+	if got := p.rebalance(t); got != 1 {
+		t.Fatalf("moved %d tasks, want 1", got)
+	}
+	moved := p.taskPlacement(t, taskID)
+	assertMoved(t, moved, live, gone, "offline")
+	if moved.placement.PoolOriginator != "" {
+		t.Fatalf("legacy task gained pool originator %q, want none", moved.placement.PoolOriginator)
+	}
+}
+
+func TestRebalanceHomeOfflineGrace(t *testing.T) {
+	p := newPlacementFixture(t)
+	home := p.poolRuntime(t, "home server", "home", offlineSince(5*time.Minute))
+	other := p.poolRuntime(t, "other server", "other")
+	agentID := p.pooledAgent(t, "rebalance home agent")
+	taskID := p.pooledTask(t, agentID, home, "", placementJSON(PlacementHomeRuntime, time.Now().Add(-time.Hour), ""))
+
+	if got := p.rebalance(t); got != 0 {
+		t.Fatalf("moved %d tasks off a home runtime offline for 5 minutes, want 0", got)
+	}
+	if got := p.taskPlacement(t, taskID); got.runtimeID != home {
+		t.Fatalf("home task moved to %s before the 10-minute grace", got.runtimeID)
+	}
+
+	p.fx.Exec(t, `UPDATE agent_runtime SET last_seen_at = now() - interval '11 minutes' WHERE id = $1`, home)
+	if got := p.rebalance(t); got != 1 {
+		t.Fatalf("moved %d tasks, want 1", got)
+	}
+	assertMoved(t, p.taskPlacement(t, taskID), other, home, "home_offline")
+}
+
+func TestRebalanceMovesBusyTeamTask(t *testing.T) {
+	p := newPlacementFixture(t)
+	full := p.poolRuntime(t, "full server", "full", testutil.Cols{"daemon_max_concurrent_tasks": 1})
+	idle := p.poolRuntime(t, "idle server", "idle")
+	agentID := p.pooledAgent(t, "rebalance busy agent")
+	p.fx.Task(t, agentID, testutil.Cols{"runtime_id": full, "status": "running", "issue_id": p.fx.Issue(t, "running work")})
+	waited := time.Now().Add(-2 * time.Minute)
+	teamTask := p.pooledTask(t, agentID, full, "", placementJSON(PlacementTeam, waited, ""))
+	homeTask := p.pooledTask(t, agentID, full, "", placementJSON(PlacementHomeRuntime, waited, ""))
+	freshTask := p.pooledTask(t, agentID, full, "", placementJSON(PlacementTeam, time.Now(), ""))
+
+	if got := p.rebalance(t); got != 1 {
+		t.Fatalf("moved %d tasks, want 1 (only the team task that waited past the grace)", got)
+	}
+	assertMoved(t, p.taskPlacement(t, teamTask), idle, full, "busy")
+	if got := p.taskPlacement(t, homeTask); got.runtimeID != full {
+		t.Fatalf("home-runtime task moved for busyness to %s", got.runtimeID)
+	}
+	if got := p.taskPlacement(t, freshTask); got.runtimeID != full {
+		t.Fatalf("team task moved for busyness before waiting 60s, now on %s", got.runtimeID)
+	}
+}
+
+func TestRebalanceNeverMovesToOtherUsersPersonalMachine(t *testing.T) {
+	p := newPlacementFixture(t)
+	other := p.otherMember(t, "rebalance-other")
+	down := p.poolRuntime(t, "down server", "down", offlineSince(5*time.Minute))
+	theirs := p.poolRuntime(t, "their laptop", "theirs", testutil.Cols{"pool_role": "personal", "owner_id": other})
+	agentID := p.pooledAgent(t, "rebalance personal agent")
+	// The fixture user started this run, so only their own laptop (none here)
+	// or team servers may take it.
+	taskID := p.pooledTask(t, agentID, down, "", placementJSON(PlacementTeam, time.Now().Add(-time.Hour), p.userID))
+	// Attributed to the laptop's owner (say, a schedule they own) but not their
+	// direct action: no pool originator, so their laptop is still off limits.
+	// Eligibility must read placement.pool_originator, never originator_user_id.
+	unattributedCols := placementJSON(PlacementTeam, time.Now().Add(-time.Hour), "")
+	unattributedCols["originator_user_id"] = other
+	unattributedCols["accountable_user_id"] = other
+	unattributed := p.pooledTask(t, agentID, down, "", unattributedCols)
+
+	p.rebalance(t)
+	for _, id := range []string{taskID, unattributed} {
+		if got := p.taskPlacement(t, id); got.runtimeID != down {
+			t.Fatalf("task %s moved to %s; another user's personal machine (%s) must never take it", id, got.runtimeID, theirs)
+		}
+	}
+
+	team := p.poolRuntime(t, "team server", "team")
+	if got := p.rebalance(t); got != 2 {
+		t.Fatalf("moved %d tasks once a team server came online, want 2", got)
+	}
+	moved := p.taskPlacement(t, taskID)
+	assertMoved(t, moved, team, down, "offline")
+	if moved.placement.PoolOriginator != p.userID {
+		t.Fatalf("pool_originator = %q after move, want preserved %q", moved.placement.PoolOriginator, p.userID)
+	}
+	assertMoved(t, p.taskPlacement(t, unattributed), team, down, "offline")
+}
+
+func TestRebalanceCASLosesToClaim(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	original := p.poolRuntime(t, "original server", "original")
+	target := p.poolRuntime(t, "target server", "target")
+	agentID := p.pooledAgent(t, "rebalance cas agent")
+	taskID := p.pooledTask(t, agentID, original, "", placementJSON(PlacementTeam, time.Now(), ""))
+
+	claimed, err := p.svc.ClaimTaskForRuntime(ctx, util.MustParseUUID(original))
+	if err != nil {
+		t.Fatalf("ClaimTaskForRuntime: %v", err)
+	}
+	if claimed == nil || util.UUIDToString(claimed.ID) != taskID {
+		t.Fatalf("claimed %+v, want %s", claimed, taskID)
+	}
+
+	rows, err := p.q.MovePooledQueuedTask(ctx, db.MovePooledQueuedTaskParams{
+		ID:           util.MustParseUUID(taskID),
+		OldRuntimeID: util.MustParseUUID(original),
+		NewRuntimeID: util.MustParseUUID(target),
+		Placement:    []byte(`{"rule":"team"}`),
+	})
+	if err != nil {
+		t.Fatalf("MovePooledQueuedTask: %v", err)
+	}
+	if rows != 0 {
+		t.Fatalf("CAS moved %d rows of a claimed task, want 0", rows)
+	}
+
+	// The service path with a stale candidate also leaves it alone.
+	movedTo, err := p.svc.movePooledQueuedTask(ctx, p.staleMove(t, taskID, agentID, original, "original"), time.Now())
+	if err != nil {
+		t.Fatalf("movePooledQueuedTask: %v", err)
+	}
+	if movedTo.Valid {
+		t.Fatalf("stale move reported a move to %s", util.UUIDToString(movedTo))
+	}
+	got := p.taskPlacement(t, taskID)
+	if got.status != "dispatched" || got.runtimeID != original {
+		t.Fatalf("claimed task is %s on %s, want dispatched on %s", got.status, got.runtimeID, original)
+	}
+}
+
+// staleMove builds the move the rebalancer would attempt for a team task on
+// runtimeID: exclude its daemon, reason busy.
+func (p *placementFixture) staleMove(t *testing.T, taskID, agentID, runtimeID, daemon string) pooledMove {
+	t.Helper()
+	var issueID pgtype.UUID
+	p.fx.QueryRow(t, `SELECT issue_id FROM agent_task_queue WHERE id = $1`, taskID).Scan(&issueID)
+	return pooledMove{
+		TaskID:           util.MustParseUUID(taskID),
+		AgentID:          util.MustParseUUID(agentID),
+		RuntimeID:        util.MustParseUUID(runtimeID),
+		IssueID:          issueID,
+		Exclude:          true,
+		ExcludeDaemonIDs: []string{fmt.Sprintf("%s-%d", daemon, p.suffix)},
+		Reason:           "busy",
+	}
+}
+
+func TestRelocatePooledQueuedTasksExcludesRuntime(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	// The relocated runtime stays online and eligible: only the exclusion
+	// keeps placement from choosing it again.
+	source := p.poolRuntime(t, "source server", "source")
+	dest := p.poolRuntime(t, "dest server", "dest")
+	agentID := p.pooledAgent(t, "relocate agent")
+	withOriginator := p.pooledTask(t, agentID, source, "", placementJSON(PlacementTeam, time.Now(), p.userID))
+	legacy := p.fx.Task(t, agentID, testutil.Cols{"runtime_id": source, "issue_id": p.fx.Issue(t, "legacy relocate")})
+	dispatched := p.pooledTask(t, agentID, source, "", testutil.Cols{"status": "dispatched"})
+	onDest := p.pooledTask(t, agentID, dest, "", placementJSON(PlacementTeam, time.Now(), ""))
+
+	moved, err := p.svc.RelocatePooledQueuedTasks(ctx, []pgtype.UUID{util.MustParseUUID(source)}, "runtime_left_pool")
+	if err != nil {
+		t.Fatalf("RelocatePooledQueuedTasks: %v", err)
+	}
+	if moved != 2 {
+		t.Fatalf("moved %d tasks, want 2", moved)
+	}
+	got := p.taskPlacement(t, withOriginator)
+	assertMoved(t, got, dest, source, "runtime_left_pool")
+	if got.placement.PoolOriginator != p.userID {
+		t.Fatalf("pool_originator = %q after relocate, want %q", got.placement.PoolOriginator, p.userID)
+	}
+	assertMoved(t, p.taskPlacement(t, legacy), dest, source, "runtime_left_pool")
+	if d := p.taskPlacement(t, dispatched); d.runtimeID != source || d.status != "dispatched" {
+		t.Fatalf("dispatched task changed: %+v", d)
+	}
+	if d := p.taskPlacement(t, onDest); d.placement.MovedFrom != "" {
+		t.Fatalf("task on another runtime was touched: %+v", d)
+	}
+
+	// With no other machine left, relocation leaves the tasks in place.
+	p.fx.Exec(t, `UPDATE agent_runtime SET pool_role = 'none' WHERE id = $1`, source)
+	moved, err = p.svc.RelocatePooledQueuedTasks(ctx, []pgtype.UUID{util.MustParseUUID(dest)}, "runtime_deleted")
+	if err != nil {
+		t.Fatalf("RelocatePooledQueuedTasks (nowhere to go): %v", err)
+	}
+	if moved != 0 {
+		t.Fatalf("moved %d tasks with no other machine, want 0", moved)
+	}
+	if d := p.taskPlacement(t, onDest); d.runtimeID != dest {
+		t.Fatalf("task left %s with nowhere to go: now on %s", dest, d.runtimeID)
+	}
+}

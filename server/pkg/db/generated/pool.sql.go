@@ -232,6 +232,320 @@ func (q *Queries) ListPoolCandidateRuntimes(ctx context.Context, arg ListPoolCan
 	return items, nil
 }
 
+const listPooledQueuedTasksForRebalance = `-- name: ListPooledQueuedTasksForRebalance :many
+WITH cand AS MATERIALIZED (
+    SELECT
+        atq.id AS task_id,
+        atq.agent_id,
+        atq.runtime_id,
+        atq.issue_id,
+        atq.chat_session_id,
+        atq.doc_id,
+        atq.placement,
+        atq.created_at,
+        a.workspace_id,
+        r.daemon_id,
+        COALESCE(NULLIF(atq.placement->>'rule', ''), 'team') AS rule,
+        COALESCE((atq.placement->>'placed_at')::timestamptz, atq.created_at) AS queued_since,
+        NULLIF(atq.placement->>'pool_originator', '')::uuid AS pool_originator,
+        (r.status = 'online') AS runtime_online,
+        COALESCE(r.last_seen_at, '-infinity'::timestamptz) AS runtime_last_seen,
+        COALESCE(r.daemon_max_concurrent_tasks, 20) AS machine_capacity
+    FROM agent a
+    JOIN agent_task_queue atq ON atq.agent_id = a.id AND atq.status = 'queued'
+    JOIN agent_runtime r ON r.id = atq.runtime_id
+    WHERE a.placement_mode = 'pooled'
+      AND ($2::uuid IS NULL OR a.workspace_id = $2::uuid)
+),
+scored AS MATERIALIZED (
+    SELECT
+        c.task_id, c.agent_id, c.runtime_id, c.issue_id, c.chat_session_id, c.doc_id, c.placement, c.created_at, c.workspace_id, c.daemon_id, c.rule, c.queued_since, c.pool_originator, c.runtime_online, c.runtime_last_seen, c.machine_capacity,
+        pool_runtime_eligible(c.agent_id, c.runtime_id, c.pool_originator) AS still_eligible,
+        (
+            SELECT count(*) FROM agent_task_queue t
+            JOIN agent_runtime mr ON mr.id = t.runtime_id
+            WHERE mr.daemon_id = c.daemon_id
+              AND t.status IN ('dispatched', 'running', 'waiting_local_directory')
+        ) AS machine_active
+    FROM cand c
+),
+flagged AS (
+    SELECT
+        s.task_id, s.agent_id, s.runtime_id, s.issue_id, s.chat_session_id, s.doc_id, s.placement, s.created_at, s.workspace_id, s.daemon_id, s.rule, s.queued_since, s.pool_originator, s.runtime_online, s.runtime_last_seen, s.machine_capacity, s.still_eligible, s.machine_active,
+        CASE
+            WHEN s.still_eligible
+                 AND NOT s.runtime_online
+                 AND s.runtime_last_seen <= CASE WHEN s.rule = 'home_runtime'
+                                                 THEN $3::timestamptz
+                                                 ELSE $4::timestamptz END
+            THEN EXISTS (
+                SELECT 1 FROM agent_runtime o
+                WHERE o.workspace_id = s.workspace_id
+                  AND o.pool_role <> 'none'
+                  AND o.status = 'online'
+                  AND o.daemon_id IS DISTINCT FROM s.daemon_id
+                  AND pool_runtime_eligible(s.agent_id, o.id, s.pool_originator)
+            )
+            ELSE false
+        END AS offline_movable,
+        CASE
+            WHEN s.still_eligible
+                 AND s.rule = 'team'
+                 AND s.queued_since <= $5::timestamptz
+                 AND s.machine_active >= s.machine_capacity
+            THEN EXISTS (
+                SELECT 1 FROM agent_runtime o
+                WHERE o.workspace_id = s.workspace_id
+                  AND o.pool_role = 'team'
+                  AND o.status = 'online'
+                  AND o.daemon_id IS DISTINCT FROM s.daemon_id
+                  AND pool_runtime_eligible(s.agent_id, o.id, s.pool_originator)
+                  AND (
+                      SELECT count(*) FROM agent_task_queue t
+                      JOIN agent_runtime mr ON mr.id = t.runtime_id
+                      WHERE mr.daemon_id = o.daemon_id
+                        AND t.status IN ('dispatched', 'running', 'waiting_local_directory')
+                  ) < COALESCE(o.daemon_max_concurrent_tasks, 20)
+            )
+            ELSE false
+        END AS free_team_capacity_elsewhere
+    FROM scored s
+)
+SELECT
+    f.task_id::uuid AS task_id,
+    f.agent_id::uuid AS agent_id,
+    f.runtime_id::uuid AS runtime_id,
+    f.issue_id::uuid AS issue_id,
+    f.chat_session_id::uuid AS chat_session_id,
+    f.doc_id::uuid AS doc_id,
+    f.placement::jsonb AS placement,
+    f.created_at::timestamptz AS created_at,
+    COALESCE(f.daemon_id, '')::text AS daemon_id,
+    f.runtime_online::boolean AS runtime_online,
+    f.runtime_last_seen::timestamptz AS runtime_last_seen,
+    f.still_eligible::boolean AS still_eligible,
+    f.machine_active::int AS machine_active,
+    f.machine_capacity::int AS machine_capacity,
+    f.free_team_capacity_elsewhere::boolean AS free_team_capacity_elsewhere
+FROM flagged f
+WHERE NOT f.still_eligible
+   OR f.offline_movable
+   OR f.free_team_capacity_elsewhere
+ORDER BY
+    CASE WHEN NOT f.still_eligible THEN 0 WHEN f.offline_movable THEN 1 ELSE 2 END,
+    f.queued_since,
+    f.task_id
+LIMIT $1
+`
+
+type ListPooledQueuedTasksForRebalanceParams struct {
+	RowLimit          int32              `json:"row_limit"`
+	WorkspaceID       pgtype.UUID        `json:"workspace_id"`
+	HomeOfflineBefore pgtype.Timestamptz `json:"home_offline_before"`
+	OfflineBefore     pgtype.Timestamptz `json:"offline_before"`
+	BusyBefore        pgtype.Timestamptz `json:"busy_before"`
+}
+
+type ListPooledQueuedTasksForRebalanceRow struct {
+	TaskID                    pgtype.UUID        `json:"task_id"`
+	AgentID                   pgtype.UUID        `json:"agent_id"`
+	RuntimeID                 pgtype.UUID        `json:"runtime_id"`
+	IssueID                   pgtype.UUID        `json:"issue_id"`
+	ChatSessionID             pgtype.UUID        `json:"chat_session_id"`
+	DocID                     pgtype.UUID        `json:"doc_id"`
+	Placement                 []byte             `json:"placement"`
+	CreatedAt                 pgtype.Timestamptz `json:"created_at"`
+	DaemonID                  string             `json:"daemon_id"`
+	RuntimeOnline             bool               `json:"runtime_online"`
+	RuntimeLastSeen           pgtype.Timestamptz `json:"runtime_last_seen"`
+	StillEligible             bool               `json:"still_eligible"`
+	MachineActive             int32              `json:"machine_active"`
+	MachineCapacity           int32              `json:"machine_capacity"`
+	FreeTeamCapacityElsewhere bool               `json:"free_team_capacity_elsewhere"`
+}
+
+// Queued tasks of pooled agents that the rebalancer may need to move, with the
+// facts rebalanceAction decides on. Joins through agent.placement_mode so a
+// task queued before its agent switched to pooled (placement IS NULL) is
+// included; such a task reads as rule 'team' placed at created_at with no pool
+// originator. Eligibility is judged against the task's own pool originator.
+//
+// The WHERE clause is a coarse prefilter that mirrors rebalanceAction (Go is
+// authoritative), so the row limit is spent on tasks that can actually move:
+//   - ineligible on its runtime;
+//   - offline past the grace for its rule, with some eligible runtime online
+//     on another machine (otherwise re-placement could only park it again);
+//   - a team placement that waited past busy_before on a full machine while
+//     another eligible team machine has a free slot.
+//
+// The probes for other machines sit behind CASE so they run only for rows
+// that already qualify on their own facts.
+func (q *Queries) ListPooledQueuedTasksForRebalance(ctx context.Context, arg ListPooledQueuedTasksForRebalanceParams) ([]ListPooledQueuedTasksForRebalanceRow, error) {
+	rows, err := q.db.Query(ctx, listPooledQueuedTasksForRebalance,
+		arg.RowLimit,
+		arg.WorkspaceID,
+		arg.HomeOfflineBefore,
+		arg.OfflineBefore,
+		arg.BusyBefore,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPooledQueuedTasksForRebalanceRow{}
+	for rows.Next() {
+		var i ListPooledQueuedTasksForRebalanceRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.AgentID,
+			&i.RuntimeID,
+			&i.IssueID,
+			&i.ChatSessionID,
+			&i.DocID,
+			&i.Placement,
+			&i.CreatedAt,
+			&i.DaemonID,
+			&i.RuntimeOnline,
+			&i.RuntimeLastSeen,
+			&i.StillEligible,
+			&i.MachineActive,
+			&i.MachineCapacity,
+			&i.FreeTeamCapacityElsewhere,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPooledQueuedTasksOnRuntimes = `-- name: ListPooledQueuedTasksOnRuntimes :many
+SELECT
+    atq.id AS task_id,
+    atq.agent_id,
+    atq.runtime_id,
+    atq.issue_id,
+    atq.chat_session_id,
+    atq.doc_id,
+    atq.placement,
+    atq.created_at
+FROM agent_task_queue atq
+JOIN agent a ON a.id = atq.agent_id
+WHERE atq.runtime_id = ANY($1::uuid[])
+  AND atq.status = 'queued'
+  AND a.placement_mode = 'pooled'
+ORDER BY atq.priority DESC, atq.created_at, atq.id
+`
+
+type ListPooledQueuedTasksOnRuntimesRow struct {
+	TaskID        pgtype.UUID        `json:"task_id"`
+	AgentID       pgtype.UUID        `json:"agent_id"`
+	RuntimeID     pgtype.UUID        `json:"runtime_id"`
+	IssueID       pgtype.UUID        `json:"issue_id"`
+	ChatSessionID pgtype.UUID        `json:"chat_session_id"`
+	DocID         pgtype.UUID        `json:"doc_id"`
+	Placement     []byte             `json:"placement"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
+// Queued tasks of pooled agents stamped on any of the given runtimes, for
+// RelocatePooledQueuedTasks. Includes tasks with no placement (queued before
+// the agent switched to pooled).
+func (q *Queries) ListPooledQueuedTasksOnRuntimes(ctx context.Context, runtimeIds []pgtype.UUID) ([]ListPooledQueuedTasksOnRuntimesRow, error) {
+	rows, err := q.db.Query(ctx, listPooledQueuedTasksOnRuntimes, runtimeIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPooledQueuedTasksOnRuntimesRow{}
+	for rows.Next() {
+		var i ListPooledQueuedTasksOnRuntimesRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.AgentID,
+			&i.RuntimeID,
+			&i.IssueID,
+			&i.ChatSessionID,
+			&i.DocID,
+			&i.Placement,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRuntimeDaemonIDs = `-- name: ListRuntimeDaemonIDs :many
+SELECT DISTINCT r.daemon_id::text AS daemon_id
+FROM agent_runtime r
+WHERE r.id = ANY($1::uuid[])
+  AND r.daemon_id IS NOT NULL
+`
+
+// The machines behind the given runtimes.
+func (q *Queries) ListRuntimeDaemonIDs(ctx context.Context, runtimeIds []pgtype.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listRuntimeDaemonIDs, runtimeIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var daemon_id string
+		if err := rows.Scan(&daemon_id); err != nil {
+			return nil, err
+		}
+		items = append(items, daemon_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const movePooledQueuedTask = `-- name: MovePooledQueuedTask :execrows
+UPDATE agent_task_queue
+SET runtime_id = $1::uuid,
+    placement = $2::jsonb
+WHERE id = $3::uuid
+  AND status = 'queued'
+  AND runtime_id = $4::uuid
+  AND lock_task_owner_rows(agent_id, NULL, $1::uuid)
+`
+
+type MovePooledQueuedTaskParams struct {
+	NewRuntimeID pgtype.UUID `json:"new_runtime_id"`
+	Placement    []byte      `json:"placement"`
+	ID           pgtype.UUID `json:"id"`
+	OldRuntimeID pgtype.UUID `json:"old_runtime_id"`
+}
+
+// Compare-and-set move of a queued pooled task to a new runtime. Zero rows
+// means a claim (or another move) won. The caller holds the agent lock
+// (LockAgentForTaskEnqueue) first, so the order is agent, then this row.
+// Fenced against workspace teardown like every task ownership write
+// (lock_task_owner_rows, migration 284).
+func (q *Queries) MovePooledQueuedTask(ctx context.Context, arg MovePooledQueuedTaskParams) (int64, error) {
+	result, err := q.db.Exec(ctx, movePooledQueuedTask,
+		arg.NewRuntimeID,
+		arg.Placement,
+		arg.ID,
+		arg.OldRuntimeID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setTaskPlacement = `-- name: SetTaskPlacement :exec
 UPDATE agent_task_queue SET placement = $1::jsonb WHERE id = $2
 `
