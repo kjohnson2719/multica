@@ -84,6 +84,7 @@ import type {
   WorkspaceWorkingAgentMineRelation,
   WorkspaceWorkingAgentType,
   AgentRuntime,
+  RuntimePoolRole,
   RuntimeProfile,
   CreateRuntimeProfileRequest,
   UpdateRuntimeProfileRequest,
@@ -3190,6 +3191,8 @@ export class ApiClient {
     patch: {
       visibility?: "private" | "public";
       shared_with?: string[];
+      /** Pool membership: "team" (shared), "personal" (owner only) or "none". */
+      pool_role?: RuntimePoolRole;
       /**
        * Custom display name. Pass an empty string to clear it (the server
        * reverts to the default name). Omit to leave it unchanged — a JSON

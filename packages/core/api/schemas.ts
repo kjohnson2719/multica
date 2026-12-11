@@ -2525,7 +2525,17 @@ export const TaskUsageResponseSchema = z.object({
   usage: z.array(TaskUsageSchema).catch([]),
 }).loose();
 
+// Where the pool placed a run. Purely display metadata: any malformed shape
+// degrades to "no placement" rather than dropping the run.
+const TaskPlacementSchema = z.object({
+  rule: z.string().catch(""),
+  placed_at: z.string().optional().catch(undefined),
+  moved_from: z.string().optional().catch(undefined),
+  move_reason: z.string().optional().catch(undefined),
+});
+
 export const AgentTaskSchema = z.object({
+  placement: TaskPlacementSchema.nullable().catch(null),
   wakeup_id: z.string().optional().catch(undefined),
   cancelled_by_comment_change: z.boolean().optional().catch(undefined),
   reassigned_to_task_id: z.string().optional().catch(undefined),

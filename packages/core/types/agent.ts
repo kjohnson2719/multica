@@ -62,6 +62,12 @@ export interface AgentInvocationTargetInput {
 // the fallback.
 export type RuntimeVisibility = "private" | "public";
 
+/**
+ * Whether a runtime contributes its machine to the workspace agent pool.
+ * "team" is shared by everyone; "personal" only serves its owner's runs.
+ */
+export type RuntimePoolRole = "none" | "team" | "personal";
+
 export interface RuntimeDevice {
   id: string;
   workspace_id: string;
@@ -93,6 +99,13 @@ export interface RuntimeDevice {
    * a missing value as `null` (built-in).
    */
   profile_id?: string | null;
+  /**
+   * Pool membership. The runtime Zod schema always fills it ("none" when
+   * missing or unknown); it stays optional here, like the other additive
+   * fields, so hand-built runtimes and fixtures keep compiling. Treat missing
+   * as "none".
+   */
+  pool_role?: RuntimePoolRole;
   /**
    * Runtime-wide cap on tasks running at once across every agent bound to
    * this runtime (GitHub #9626). `null` means no runtime cap; each agent's
@@ -320,7 +333,20 @@ export interface TaskCancellationActor {
   name?: string;
 }
 
+/** Why the pool placed (or moved) a run; display metadata only. */
+export interface AgentTaskPlacement {
+  /** "home_runtime" | "issue_machine" | "personal" | "team" | "parked"; unknown values render as-is. */
+  rule: string;
+  placed_at?: string;
+  /** Runtime UUID the run was moved off. */
+  moved_from?: string;
+  /** "ineligible" | "home_offline" | "offline" | "busy" | "runtime_left_pool" | "runtime_deleted" | "agent_tool_changed" */
+  move_reason?: string;
+}
+
 export interface AgentTask {
+  /** Pool placement of this run; null for runs without one (bound agents). */
+  placement?: AgentTaskPlacement | null;
   /** Owning issue labels supplied by subtree execution-history reads. */
   issue_identifier?: string;
   issue_title?: string;
@@ -606,6 +632,22 @@ export interface Agent {
   runtime_id: string;
   /** False exactly when the agent has no runtime. Older backends omit it. */
   runtime_bound?: boolean;
+  /**
+   * "pooled" agents have no runtime of their own (`runtime_id` is empty yet
+   * `runtime_bound` is true); each run is placed on a pool machine. Older
+   * servers omit it. Read through `agentPlacementMode`.
+   */
+  placement_mode?: "bound" | "pooled";
+  /** Pooled agents: the provider tool (e.g. "codex") runs must use. */
+  pool_provider?: string | null;
+  /** Pooled agents: the custom runtime profile runs must use. */
+  pool_runtime_profile_id?: string | null;
+  /**
+   * Pooled agents: machines currently able to run this agent, for the viewer.
+   * Authoritative only on direct responses (list/get/create/update/archive/
+   * restore); WS payloads carry 0, so never write it into a cache from an event.
+   */
+  pool_machines_online?: number;
   /** Privacy-safe coarse liveness for a runtime hidden from the runtime list. */
   runtime_availability?: "online" | "unstable" | "offline";
   name: string;
@@ -784,7 +826,14 @@ export interface CreateAgentRequest {
   instructions?: string;
   conversation_starters?: AgentConversationStarter[];
   avatar_url?: string;
-  runtime_id: string;
+  /** Required for bound agents; omit for pooled agents. */
+  runtime_id?: string;
+  /** "pooled" places each run on a workspace pool machine. Omit for bound. */
+  placement_mode?: "bound" | "pooled";
+  /** Pooled: the provider tool. Send this or `pool_runtime_profile_id`, not both. */
+  pool_provider?: string;
+  /** Pooled: the custom runtime profile tool. */
+  pool_runtime_profile_id?: string;
   runtime_config?: Record<string, unknown>;
   custom_env?: Record<string, string>;
   custom_args?: string[];
@@ -886,6 +935,11 @@ export interface UpdateAgentRequest {
   conversation_starters?: AgentConversationStarter[];
   avatar_url?: string;
   runtime_id?: string;
+  /** Switch between bound and pooled placement. */
+  placement_mode?: "bound" | "pooled";
+  /** Pooled: set one tool; a single non-empty value replaces the other. */
+  pool_provider?: string;
+  pool_runtime_profile_id?: string;
   runtime_config?: Record<string, unknown>;
   /**
    * NOTE: `custom_env` is intentionally NOT updatable through this

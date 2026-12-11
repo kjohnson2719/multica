@@ -17,6 +17,21 @@ describe("runtime sharing response contract", () => {
   });
 });
 
+describe("runtime pool role", () => {
+  it("defaults a missing pool_role to none", () => {
+    expect(AgentRuntimeSchema.parse({ id: "r", workspace_id: "w" }).pool_role).toBe("none");
+  });
+  it("falls back to none for an unknown value", () => {
+    expect(AgentRuntimeSchema.parse({ id: "r", workspace_id: "w", pool_role: "cluster" }).pool_role).toBe("none");
+  });
+  it.each(["none", "team", "personal"] as const)("preserves %s", (pool_role) => {
+    expect(AgentRuntimeSchema.parse({ id: "r", workspace_id: "w", pool_role }).pool_role).toBe(pool_role);
+  });
+  it("EMPTY_RUNTIME is not in a pool", () => {
+    expect(EMPTY_RUNTIME.pool_role).toBe("none");
+  });
+});
+
 describe("runtime concurrency cap response contract", () => {
   it("preserves a cap from a new server", () => {
     expect(AgentRuntimeSchema.parse({ id: "r", workspace_id: "w", max_concurrent_tasks: 2 }).max_concurrent_tasks).toBe(2);

@@ -3,6 +3,7 @@ import { api } from "../api";
 import { runtimeKeys } from "./queries";
 import { workspaceKeys } from "../workspace/queries";
 import { agentTaskSnapshotKeys } from "../agents/queries";
+import type { RuntimePoolRole } from "../types";
 
 export function useDeleteRuntime(wsId: string) {
   const qc = useQueryClient();
@@ -87,6 +88,7 @@ export function useUpdateRuntime(wsId: string) {
       patch: {
         visibility?: "private" | "public";
         shared_with?: string[];
+        pool_role?: RuntimePoolRole;
         // Empty string clears the custom name; omit to leave unchanged.
         custom_name?: string;
         apply_to_machine?: boolean;
