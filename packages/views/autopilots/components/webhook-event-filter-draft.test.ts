@@ -40,6 +40,7 @@ describe("draftsFromEventFilters → resolveEventFilterDrafts", () => {
           { path: "pull_request.body", op: "equals", value: "" },
           { path: "pull_request.head.ref", op: "not_equals", value: "  padded  " },
           { path: "pull_request.labels.*.name", op: "exists" },
+          { path: "pull_request.merged_at", op: "present" },
         ],
       },
       { event: "issues" },
