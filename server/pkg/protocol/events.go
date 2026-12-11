@@ -222,6 +222,9 @@ const (
 	EventPullRequestUpdated        = "pull_request:updated"
 	EventPullRequestUnlinked       = "pull_request:unlinked"
 
+	// The PR hub synced new data for a workspace; clients refetch.
+	EventPRHubChanged = "pr_hub:changed"
+
 	// An issue's local environments changed: one started, stopped, changed
 	// state, or its daemon stopped reporting it.
 	EventEnvironmentChanged = "environment:changed"

@@ -42,6 +42,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
+	"github.com/multica-ai/multica/server/internal/prhub"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/seatcapacity"
@@ -483,6 +484,10 @@ type Handler struct {
 	// so the feature degrades cleanly on deployments without a private key.
 	// Wired in cmd/server/router.go after New.
 	PRRefresh *ghsnapshot.Manager
+
+	// PRHub syncs repo-wide pull request state for the PR hub. Inert unless
+	// the GitHub App is configured; main.go starts it behind the pr_hub flag.
+	PRHub *prhub.Manager
 	cfg       Config
 }
 
@@ -607,6 +612,12 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 	}
 	h.PRRefresh = ghsnapshot.NewManager(ghClient, queries, txStarter, h.broadcastPRSnapshotApplied)
 	taskSvc.PRSnapshotsEnabled = h.PRRefresh.Enabled()
+
+	hubClient, err := prhub.NewClientFromEnv()
+	if err != nil {
+		slog.Warn("github: PR hub sync disabled (invalid App private key)", "err", err)
+	}
+	h.PRHub = prhub.NewManager(hubClient, queries, h.publishPRHubChanged)
 
 	return h
 }
