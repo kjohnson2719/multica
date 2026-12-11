@@ -488,7 +488,7 @@ type Handler struct {
 	// PRHub syncs repo-wide pull request state for the PR hub. Inert unless
 	// the GitHub App is configured; main.go starts it behind the pr_hub flag.
 	PRHub *prhub.Manager
-	cfg       Config
+	cfg   Config
 }
 
 func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *events.Bus, emailService *service.EmailService, store storage.Storage, cfSigner *auth.CloudFrontSigner, analyticsClient analytics.Client, cfg Config, daemonHubs ...*daemonws.Hub) *Handler {

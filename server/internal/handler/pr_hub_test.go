@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -56,13 +57,19 @@ func TestWebhookPullRequestReviewNotifiesHub(t *testing.T) {
 	const secret = "pr-hub-secret"
 	t.Setenv("GITHUB_WEBHOOK_SECRET", secret)
 
-	var got []string
-	prHubNotifyHook = func(event string) { got = append(got, event) }
+	type call struct {
+		event string
+		body  string
+	}
+	var got []call
+	prHubNotifyHook = func(_ context.Context, event string, body []byte) {
+		got = append(got, call{event, string(body)})
+	}
 	t.Cleanup(func() { prHubNotifyHook = nil })
 
 	h := &Handler{PRHub: prhub.NewManager(nil, nil, nil)}
+	const body = `{"action":"submitted"}`
 	post := func() {
-		body := `{"action":"submitted"}`
 		mac := hmac.New(sha256.New, []byte(secret))
 		mac.Write([]byte(body))
 		req := httptest.NewRequest(http.MethodPost, "/api/webhooks/github", strings.NewReader(body))
@@ -82,7 +89,7 @@ func TestWebhookPullRequestReviewNotifiesHub(t *testing.T) {
 
 	withFeatureFlag(t, h, featureflags.PRHub, true)
 	post()
-	if len(got) != 1 || got[0] != "pull_request_review" {
-		t.Fatalf("flag on: want [pull_request_review], got %v", got)
+	if len(got) != 1 || got[0] != (call{"pull_request_review", body}) {
+		t.Fatalf("flag on: want one pull_request_review delivery with the posted body, got %v", got)
 	}
 }

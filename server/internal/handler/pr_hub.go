@@ -10,9 +10,9 @@ import (
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
-// prHubNotifyHook is a test seam: when set, notifyPRHub reports each event it
-// forwards to the hub. Production code never sets it.
-var prHubNotifyHook func(event string)
+// prHubNotifyHook is a test seam: when set, notifyPRHub delivers to it instead
+// of the hub manager. Production code never sets it.
+var prHubNotifyHook func(ctx context.Context, event string, body []byte)
 
 // publishPRHubChanged tells a workspace's clients that the PR hub synced new
 // data, so they refetch.
@@ -26,10 +26,11 @@ func (h *Handler) notifyPRHub(ctx context.Context, event string, body []byte) {
 	if h.PRHub == nil || !featureflags.PRHubEnabled(ctx, h.FeatureFlags) {
 		return
 	}
+	notify := h.PRHub.Notify
 	if prHubNotifyHook != nil {
-		prHubNotifyHook(event)
+		notify = prHubNotifyHook
 	}
-	h.PRHub.Notify(ctx, event, body)
+	notify(ctx, event, body)
 }
 
 // RequirePRHub answers 404 for every hub route while the pr_hub flag is off.

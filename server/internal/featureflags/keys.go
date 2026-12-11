@@ -23,10 +23,6 @@ const (
 	// gate pinned Task/Run execution: disabling discovery and management must not
 	// mutate an immutable execution manifest that is already in flight.
 	PluginsV1 = "plugins_v1"
-
-	// PRHub gates the pull request hub: its routes, its GitHub sync and the
-	// frontend entry point. Deployment-wide, off by default.
-	PRHub = "pr_hub"
 	// LocalSearchIndex gates the sync endpoints behind Web/Desktop local search
 	// (MUL-7754). On by default. Turning it off (FF_LOCAL_SEARCH_INDEX=off)
 	// makes those endpoints answer 404, so clients stop syncing and search
@@ -70,6 +66,9 @@ const (
 	// gate the Docs space on this config decision and default to false, show
 	// it too.
 	docsCompat = "docs_v1"
+	// PRHub gates the pull request hub: its routes, its GitHub sync and the
+	// frontend entry point. Deployment-wide, off by default.
+	PRHub = "pr_hub"
 )
 
 var frontendPublicFlags = []string{
