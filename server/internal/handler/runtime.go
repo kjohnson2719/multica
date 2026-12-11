@@ -622,16 +622,19 @@ func (h *Handler) UpdateAgentRuntime(w http.ResponseWriter, r *http.Request) {
 	}
 	applyPoolRole := false
 	if req.PoolRole != nil {
-		if !featureflags.AgentPoolsV1Enabled(r.Context(), h.FeatureFlags) {
-			writeError(w, http.StatusNotFound, "not found")
-			return
-		}
-		if !validRuntimePoolRole(*req.PoolRole) {
-			writeError(w, http.StatusBadRequest, "pool_role must be 'none', 'team' or 'personal'")
-			return
-		}
+		// Clients that send the whole runtime object back echo pool_role. An
+		// unchanged value is never a request to lend the machine, so it is a
+		// no-op for anyone who could not change it, and with the flag off.
 		unchanged := *req.PoolRole == runtimePoolRoleOrNone(rt.PoolRole)
 		switch {
+		case !featureflags.AgentPoolsV1Enabled(r.Context(), h.FeatureFlags):
+			if !unchanged {
+				writeError(w, http.StatusNotFound, "not found")
+				return
+			}
+		case !validRuntimePoolRole(*req.PoolRole):
+			writeError(w, http.StatusBadRequest, "pool_role must be 'none', 'team' or 'personal'")
+			return
 		case !h.isRuntimeOwner(r, member, rt):
 			// An admin's PATCH-as-PUT client echoing the current role is not
 			// lending anyone's machine; only a real change is refused.
@@ -781,10 +784,12 @@ func (h *Handler) UpdateAgentRuntime(w http.ResponseWriter, r *http.Request) {
 		changed = true
 		// The update has committed (and holds no locks now), so the agent
 		// locks each move takes cannot invert the runtime -> agent order.
-		// Failure here only delays the move: the rebalancer sweep re-places
-		// tasks whose runtime became ineligible.
+		// Only tasks the runtime can no longer run move: a machine narrowed
+		// to personal keeps its owner's own runs. Failure here only delays
+		// the move: the rebalancer sweep re-places tasks whose runtime
+		// became ineligible.
 		if len(narrowed) > 0 && h.TaskService != nil {
-			moved, err := h.TaskService.RelocatePooledQueuedTasks(r.Context(), narrowed, service.PoolMoveReasonLeftPool)
+			moved, err := h.TaskService.RelocateIneligiblePooledQueuedTasks(r.Context(), narrowed, service.PoolMoveReasonLeftPool)
 			if err != nil {
 				slog.Warn("relocating pooled tasks after pool role change failed; the rebalancer will retry",
 					"runtime_id", runtimeID, "pool_role", role, "moved", moved, "error", err)

@@ -234,7 +234,9 @@ LIMIT sqlc.arg(row_limit);
 -- name: ListPooledQueuedTasksOnRuntimes :many
 -- Queued tasks of pooled agents stamped on any of the given runtimes, for
 -- RelocatePooledQueuedTasks. Includes tasks with no placement (queued before
--- the agent switched to pooled).
+-- the agent switched to pooled). only_ineligible keeps just the tasks their
+-- runtime can no longer run for their own pool originator (a pool-role
+-- narrowing must not evict the runs a personal machine still accepts).
 SELECT
     atq.id AS task_id,
     atq.agent_id,
@@ -249,6 +251,10 @@ JOIN agent a ON a.id = atq.agent_id
 WHERE atq.runtime_id = ANY(sqlc.arg(runtime_ids)::uuid[])
   AND atq.status = 'queued'
   AND a.placement_mode = 'pooled'
+  AND (
+      NOT sqlc.arg(only_ineligible)::boolean
+      OR NOT pool_runtime_eligible(atq.agent_id, atq.runtime_id, NULLIF(atq.placement->>'pool_originator', '')::uuid)
+  )
 ORDER BY atq.priority DESC, atq.created_at, atq.id;
 
 -- name: ListRuntimeDaemonIDs :many

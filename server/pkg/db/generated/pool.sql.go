@@ -452,8 +452,17 @@ JOIN agent a ON a.id = atq.agent_id
 WHERE atq.runtime_id = ANY($1::uuid[])
   AND atq.status = 'queued'
   AND a.placement_mode = 'pooled'
+  AND (
+      NOT $2::boolean
+      OR NOT pool_runtime_eligible(atq.agent_id, atq.runtime_id, NULLIF(atq.placement->>'pool_originator', '')::uuid)
+  )
 ORDER BY atq.priority DESC, atq.created_at, atq.id
 `
+
+type ListPooledQueuedTasksOnRuntimesParams struct {
+	RuntimeIds     []pgtype.UUID `json:"runtime_ids"`
+	OnlyIneligible bool          `json:"only_ineligible"`
+}
 
 type ListPooledQueuedTasksOnRuntimesRow struct {
 	TaskID        pgtype.UUID        `json:"task_id"`
@@ -468,9 +477,11 @@ type ListPooledQueuedTasksOnRuntimesRow struct {
 
 // Queued tasks of pooled agents stamped on any of the given runtimes, for
 // RelocatePooledQueuedTasks. Includes tasks with no placement (queued before
-// the agent switched to pooled).
-func (q *Queries) ListPooledQueuedTasksOnRuntimes(ctx context.Context, runtimeIds []pgtype.UUID) ([]ListPooledQueuedTasksOnRuntimesRow, error) {
-	rows, err := q.db.Query(ctx, listPooledQueuedTasksOnRuntimes, runtimeIds)
+// the agent switched to pooled). only_ineligible keeps just the tasks their
+// runtime can no longer run for their own pool originator (a pool-role
+// narrowing must not evict the runs a personal machine still accepts).
+func (q *Queries) ListPooledQueuedTasksOnRuntimes(ctx context.Context, arg ListPooledQueuedTasksOnRuntimesParams) ([]ListPooledQueuedTasksOnRuntimesRow, error) {
+	rows, err := q.db.Query(ctx, listPooledQueuedTasksOnRuntimes, arg.RuntimeIds, arg.OnlyIneligible)
 	if err != nil {
 		return nil, err
 	}

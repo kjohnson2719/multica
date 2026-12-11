@@ -355,6 +355,19 @@ const (
 // is; the caller decides what happens to it next. Run it outside the caller's
 // own transaction: each move takes the agent lock in its own transaction.
 func (s *TaskService) RelocatePooledQueuedTasks(ctx context.Context, runtimeIDs []pgtype.UUID, reason string) (moved int, err error) {
+	return s.relocatePooledQueuedTasks(ctx, runtimeIDs, reason, false)
+}
+
+// RelocateIneligiblePooledQueuedTasks is RelocatePooledQueuedTasks limited to
+// the queued pooled tasks their runtime can no longer run, judged by
+// pool_runtime_eligible against each task's own pool originator. It is the
+// pool-role narrowing path: a machine that goes team -> personal still accepts
+// its owner's own runs, and those must stay where they are.
+func (s *TaskService) RelocateIneligiblePooledQueuedTasks(ctx context.Context, runtimeIDs []pgtype.UUID, reason string) (moved int, err error) {
+	return s.relocatePooledQueuedTasks(ctx, runtimeIDs, reason, true)
+}
+
+func (s *TaskService) relocatePooledQueuedTasks(ctx context.Context, runtimeIDs []pgtype.UUID, reason string, onlyIneligible bool) (moved int, err error) {
 	if s.TxStarter == nil {
 		return 0, errPoolRebalanceNoTx
 	}
@@ -365,7 +378,10 @@ func (s *TaskService) RelocatePooledQueuedTasks(ctx context.Context, runtimeIDs 
 	if err != nil {
 		return 0, fmt.Errorf("list relocated machines: %w", err)
 	}
-	rows, err := s.Queries.ListPooledQueuedTasksOnRuntimes(ctx, runtimeIDs)
+	rows, err := s.Queries.ListPooledQueuedTasksOnRuntimes(ctx, db.ListPooledQueuedTasksOnRuntimesParams{
+		RuntimeIds:     runtimeIDs,
+		OnlyIneligible: onlyIneligible,
+	})
 	if err != nil {
 		return 0, fmt.Errorf("list queued pooled tasks: %w", err)
 	}

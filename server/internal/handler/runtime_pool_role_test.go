@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -182,6 +183,29 @@ func TestUpdateRuntimePoolRoleFlagOff404(t *testing.T) {
 	patchRuntime(t, m.ownerID, m.claudeID, map[string]any{"custom_name": "Flag off rename"}).Want(http.StatusOK)
 }
 
+// Clients that send the whole runtime object back echo pool_role; with the
+// flag off an unchanged value must not turn every rename into a 404.
+func TestUpdateRuntimePoolRoleFlagOffEchoIsNoop(t *testing.T) {
+	requireHandlerDB(t)
+	withFeatureFlag(t, testHandler, featureflags.AgentPoolsV1, false)
+	m := newPoolRoleMachine(t, "Pool flag off echo")
+	for _, actor := range []string{m.ownerID, m.adminID} {
+		name := "Echo rename by " + actor
+		var resp AgentRuntimeResponse
+		patchRuntime(t, actor, m.claudeID, map[string]any{"custom_name": name, "pool_role": "none"}).Want(http.StatusOK).JSON(&resp)
+		if resp.CustomName == nil || *resp.CustomName != name || resp.PoolRole != "none" {
+			t.Fatalf("response = custom_name %v pool_role %q, want %q / none", resp.CustomName, resp.PoolRole, name)
+		}
+	}
+	// A real change is still hidden behind the flag, and applies nothing.
+	patchRuntime(t, m.ownerID, m.claudeID, map[string]any{"custom_name": "Should not apply", "pool_role": "team"}).Want(http.StatusNotFound)
+	var custom *string
+	dbfx.QueryRow(t, `SELECT custom_name FROM agent_runtime WHERE id = $1`, m.claudeID).Scan(&custom)
+	if got := runtimePoolRole(t, m.claudeID); got != "none" || custom == nil || *custom == "Should not apply" {
+		t.Fatalf("refused PATCH changed the runtime: pool_role=%q custom_name=%v", got, custom)
+	}
+}
+
 // queuePooledTask creates a pooled claude agent owned by testUserID with one
 // queued team task on runtimeID.
 func queuePooledTask(t *testing.T, name, runtimeID string) (agentID, taskID string) {
@@ -196,6 +220,17 @@ func queuePooledTask(t *testing.T, name, runtimeID string) (agentID, taskID stri
 		"placement":  testutil.Raw(`'{"rule":"team"}'::jsonb`),
 	})
 	return agentID, taskID
+}
+
+// queuePooledTaskFor queues another task for agentID on runtimeID whose
+// placement names poolOriginator.
+func queuePooledTaskFor(t *testing.T, agentID, runtimeID, poolOriginator string) string {
+	t.Helper()
+	return dbfx.Task(t, agentID, testutil.Cols{
+		"runtime_id": runtimeID,
+		"issue_id":   dbfx.Issue(t, "pooled work for "+poolOriginator),
+		"placement":  testutil.Raw(fmt.Sprintf(`'{"rule":"team","pool_originator":"%s"}'::jsonb`, poolOriginator)),
+	})
 }
 
 type queuedTaskState struct {
@@ -234,16 +269,35 @@ func assertPooledTaskMoved(t *testing.T, taskID, from, to, reason string) {
 func TestPoolRoleNarrowingRelocatesQueued(t *testing.T) {
 	requireHandlerDB(t)
 	withFeatureFlag(t, testHandler, featureflags.AgentPoolsV1, true)
-	for _, tc := range []struct{ from, to string }{{"team", "none"}, {"team", "personal"}} {
+	for _, tc := range []struct {
+		from, to string
+		// ownerRunStays: the machine still accepts runs its owner originated.
+		ownerRunStays bool
+	}{{"team", "none", false}, {"team", "personal", true}, {"personal", "none", false}} {
 		t.Run(tc.from+"_to_"+tc.to, func(t *testing.T) {
-			m := newPoolRoleMachine(t, "Pool narrowing "+tc.to)
+			m := newPoolRoleMachine(t, "Pool narrowing "+tc.from+" "+tc.to)
 			dbfx.Exec(t, `UPDATE agent_runtime SET pool_role = $2 WHERE daemon_id = $1`, m.daemonID, tc.from)
-			other := newPoolRoleMachine(t, "Pool narrowing dest "+tc.to)
+			other := newPoolRoleMachine(t, "Pool narrowing dest "+tc.from+" "+tc.to)
 			dbfx.Exec(t, `UPDATE agent_runtime SET pool_role = 'team' WHERE daemon_id = $1`, other.daemonID)
-			_, taskID := queuePooledTask(t, "Pool narrowing "+tc.to, m.claudeID)
+			agentID, noOriginator := queuePooledTask(t, "Pool narrowing "+tc.from+" "+tc.to, m.claudeID)
+			ownerRun := queuePooledTaskFor(t, agentID, m.claudeID, m.ownerID)
+			teammateRun := queuePooledTaskFor(t, agentID, m.claudeID, m.adminID)
 
 			patchRuntime(t, m.ownerID, m.codexID, map[string]any{"pool_role": tc.to}).Want(http.StatusOK)
-			assertPooledTaskMoved(t, taskID, m.claudeID, other.claudeID, "runtime_left_pool")
+
+			if tc.from == "team" {
+				// A personal machine never takes these, so they were only ever
+				// valid on a team machine.
+				assertPooledTaskMoved(t, noOriginator, m.claudeID, other.claudeID, "runtime_left_pool")
+				assertPooledTaskMoved(t, teammateRun, m.claudeID, other.claudeID, "runtime_left_pool")
+			}
+			if tc.ownerRunStays {
+				if s := pooledTaskState(t, ownerRun); s.status != "queued" || s.runtimeID != m.claudeID || s.placement["moved_from"] != nil {
+					t.Fatalf("owner's own run = %+v, want still queued on %s (a personal machine accepts it)", s, m.claudeID)
+				}
+			} else {
+				assertPooledTaskMoved(t, ownerRun, m.claudeID, other.claudeID, "runtime_left_pool")
+			}
 		})
 	}
 

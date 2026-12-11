@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -78,6 +79,34 @@ func TestTeardownRelocatesQueuedPooledTasksNowhereToGo(t *testing.T) {
 	}
 	if got := p.taskStatus(t, pooledTask); got != "cancelled" {
 		t.Fatalf("stranded pooled task status = %q, want cancelled", got)
+	}
+}
+
+// The pool-role narrowing path moves only what the runtime can no longer run:
+// a machine narrowed to personal keeps its owner's own queued runs.
+func TestRelocateIneligiblePooledQueuedTasksKeepsEligible(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	laptop := p.poolRuntime(t, "narrowed laptop", "narrowed", testutil.Cols{"owner_id": p.userID})
+	server := p.poolRuntime(t, "team server", "teamsrv")
+	agentID := p.pooledAgent(t, "narrowing agent")
+	teammate := p.otherMember(t, "narrowing-teammate")
+	ownerRun := p.pooledTask(t, agentID, laptop, "", placementJSON(PlacementTeam, time.Now(), p.userID))
+	teammateRun := p.pooledTask(t, agentID, laptop, "", placementJSON(PlacementTeam, time.Now(), teammate))
+	legacyRun := p.fx.Task(t, agentID, testutil.Cols{"runtime_id": laptop, "issue_id": p.fx.Issue(t, "legacy narrowing")})
+
+	p.fx.Exec(t, `UPDATE agent_runtime SET pool_role = 'personal' WHERE id = $1`, laptop)
+	moved, err := p.svc.RelocateIneligiblePooledQueuedTasks(ctx, []pgtype.UUID{util.MustParseUUID(laptop)}, PoolMoveReasonLeftPool)
+	if err != nil {
+		t.Fatalf("RelocateIneligiblePooledQueuedTasks: %v", err)
+	}
+	if moved != 2 {
+		t.Fatalf("moved %d tasks, want 2 (teammate's and legacy)", moved)
+	}
+	assertMoved(t, p.taskPlacement(t, teammateRun), server, laptop, PoolMoveReasonLeftPool)
+	assertMoved(t, p.taskPlacement(t, legacyRun), server, laptop, PoolMoveReasonLeftPool)
+	if got := p.taskPlacement(t, ownerRun); got.runtimeID != laptop || got.placement.MovedFrom != "" {
+		t.Fatalf("owner's own run moved: %+v", got)
 	}
 }
 
