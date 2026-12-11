@@ -56,6 +56,17 @@ describe("sendFailureMessage", () => {
     expect(send("zh-Hant", err)).toBe("傳送訊息前，請先為該 AI 代理綁定執行時。");
   });
 
+  // Agent pools: a pooled agent has no runtime to bind; the fix is a pool
+  // machine with its CLI, so it must not reuse the bind-a-runtime copy.
+  it("names the pool for agent_pool_no_machine", () => {
+    const err = apiError({ reason_code: "agent_pool_no_machine" });
+    expect(send("en", err)).toBe(
+      "Message not sent — no machine in the pool can run this agent's CLI.",
+    );
+    expect(send("zh-Hans", err)).toBe("消息未发送：资源池中没有机器能运行该智能体的 CLI。");
+    expect(send("zh-Hant", err)).toBe("訊息未傳送：資源池中沒有機器能執行該 AI 代理的 CLI。");
+  });
+
   // PUCK-89: a private-runtime owner mismatch never resolves by retrying. The
   // message must name the real fixes instead of the generic retry advice.
   it("gives runtime_access_denied actionable copy, not a retry", () => {

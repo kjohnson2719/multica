@@ -166,3 +166,39 @@ export function previewOptions(
   }
   return { shown, hiddenCount: options.length - shown.length };
 }
+
+/** What step 1 has selected: a runtime, Qoder, or the pool with one CLI. */
+export type RuntimeSelection =
+  | { kind: "runtime"; runtimeId: string }
+  | { kind: "qoder" }
+  | { kind: "pool"; provider: string }
+  | null;
+
+/**
+ * The one-time preselection from `?pool=` or `?runtime=`. Feature flags come
+ * with the app config, after the first render on a cold load, so a pool link
+ * answers "wait" until they are known instead of being dropped as if pools
+ * were off.
+ */
+export function seedRuntimeSelection(args: {
+  poolParam: string | null;
+  runtimeParam: string | null;
+  poolsEnabled: boolean;
+  flagsSettled: boolean;
+  poolProviders: readonly string[];
+  qoderRuntimeId: string | null;
+  hasRuntime: (runtimeId: string) => boolean;
+}): RuntimeSelection | "wait" {
+  if (args.poolParam) {
+    if (!args.poolsEnabled && !args.flagsSettled) return "wait";
+    if (args.poolsEnabled && args.poolProviders.includes(args.poolParam)) {
+      return { kind: "pool", provider: args.poolParam };
+    }
+  }
+  if (!args.runtimeParam) return null;
+  if (args.qoderRuntimeId === args.runtimeParam) return { kind: "qoder" };
+  if (args.hasRuntime(args.runtimeParam)) {
+    return { kind: "runtime", runtimeId: args.runtimeParam };
+  }
+  return null;
+}

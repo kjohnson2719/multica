@@ -8,7 +8,7 @@ import {
   agentBuilderSessionKeys,
   toStoredAgentDraft,
 } from "@multica/core/agents";
-import { useFeatureEnabled } from "@multica/core/config";
+import { useConfigStore, useFeatureEnabled } from "@multica/core/config";
 import { AGENT_POOLS_V1_FLAG } from "@multica/core/feature-flags";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { usePaidFeatureAccess } from "@multica/core/billing";
@@ -54,24 +54,33 @@ export function ManualCreateAgentPage() {
   const duplicateId = navigation.searchParams.get("duplicate");
   const squadId = navigation.searchParams.get("squad");
   const runtimeParam = duplicateId ? null : navigation.searchParams.get("runtime");
-  // `?pool=<cli>`: step 1 chose the pool instead of a runtime.
+  // `?pool=<cli>`: step 1 chose the pool instead of a runtime. Flags arrive
+  // with the app config, after the first render on a cold load (refresh, tab
+  // restore), so a pool link waits for them rather than reading pools as off.
   const poolsEnabled = useFeatureEnabled(AGENT_POOLS_V1_FLAG, false);
-  const poolProvider =
-    duplicateId || !poolsEnabled ? null : navigation.searchParams.get("pool");
+  const flagsSettled = useConfigStore(
+    (state) => state.configStatus === "ready" || state.configStatus === "error",
+  );
+  const poolParam = duplicateId ? null : navigation.searchParams.get("pool");
+  const poolProvider = poolsEnabled ? poolParam : null;
+  const poolPending = !!poolParam && !poolsEnabled && !flagsSettled;
   // On desktop the location is the tab's URL, and it moves to the done page
   // while this route is still mounted. Its missing `?runtime=` is not a
   // skipped step 1; redirecting on it threw the user back there.
   const onThisRoute = navigation.pathname === paths.newAgentManual();
-  const needsRuntime = onThisRoute && !duplicateId && !runtimeParam && !poolProvider;
+  const needsRuntime =
+    onThisRoute && !duplicateId && !runtimeParam && !poolProvider && !poolPending;
 
   useEffect(() => {
     if (needsRuntime) {
-      navigation.replace(createPathWithParams(paths.newAgent(), { squad: squadId }));
+      navigation.replace(
+        createPathWithParams(paths.newAgent(), { squad: squadId, pool: poolParam }),
+      );
     }
-  }, [needsRuntime, navigation, paths, squadId]);
+  }, [needsRuntime, navigation, paths, squadId, poolParam]);
 
   const form = useCreateAgentForm({
-    runtimeSeed: { ready: !needsRuntime, runtimeId: runtimeParam ?? "" },
+    runtimeSeed: { ready: !needsRuntime && !poolPending, runtimeId: runtimeParam ?? "" },
     pool: poolProvider ? { provider: poolProvider } : null,
   });
   const { data: agents = [] } = useQuery(agentListOptions(wsId));
@@ -200,7 +209,7 @@ export function ManualCreateAgentPage() {
   const canCreate =
     form.draft.name.trim().length > 0 && form.draftReady && !submit.creating;
 
-  if (needsRuntime) return null;
+  if (needsRuntime || poolPending) return null;
 
   return (
     <AgentCreateShell

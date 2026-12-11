@@ -12,6 +12,7 @@
 // (Recent Work, failure_reason) and Inbox.
 
 import { deriveRuntimeHealth } from "../runtimes/derive-health";
+import { agentPlacementMode } from "./placement";
 import type { Agent, AgentRuntime, AgentTask } from "../types";
 import type {
   AgentAvailability,
@@ -122,9 +123,17 @@ export function deriveAgentPresenceDetail(input: DerivePresenceInput): AgentPres
     };
   }
 
-  const availability = input.runtime
-    ? deriveAgentAvailability(input.runtime, input.now)
-    : runtimeAvailabilityFromAgent(input.agent) ?? "offline";
+  // A pooled agent has no runtime of its own: the server projects whether any
+  // pool machine that could take its runs is online onto the agent (list/get
+  // responses only; realtime payloads omit it and trigger a refetch). Never
+  // read a runtime for it, even one a caller resolved from a run or a stale
+  // binding.
+  const availability =
+    agentPlacementMode(input.agent) === "pooled"
+      ? runtimeAvailabilityFromAgent(input.agent) ?? "offline"
+      : input.runtime
+        ? deriveAgentAvailability(input.runtime, input.now)
+        : runtimeAvailabilityFromAgent(input.agent) ?? "offline";
   const detail = deriveWorkloadDetail(input.tasks);
 
   return {

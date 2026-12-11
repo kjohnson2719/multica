@@ -5,6 +5,7 @@ import { cleanup } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_AGENT_DRAFT } from "@multica/core/agents";
+import { configStore } from "@multica/core/config";
 import { renderWithI18n } from "../../test/i18n";
 import { ManualCreateAgentPage } from "./manual-create-agent-page";
 
@@ -36,8 +37,11 @@ vi.mock("../../navigation", () => ({
   useNavigation: () => nav,
   useBackOrReplace: () => vi.fn(),
 }));
+const formOptions = vi.hoisted(() => ({ last: undefined as unknown }));
 vi.mock("./use-create-agent-form", () => ({
-  useCreateAgentForm: () => ({
+  useCreateAgentForm: (options: unknown) => {
+    formOptions.last = options;
+    return {
     draft: { ...EMPTY_AGENT_DRAFT, runtimeId: "rt-1" },
     setDraft: vi.fn(),
     runtimes: [],
@@ -48,7 +52,8 @@ vi.mock("./use-create-agent-form", () => ({
     members: [],
     currentUserId: "user-1",
     draftReady: true,
-  }),
+    };
+  },
 }));
 vi.mock("./use-create-agent-submit", () => ({
   useCreateAgentSubmit: () => ({
@@ -88,6 +93,7 @@ describe("ManualCreateAgentPage runtime guard", () => {
     nav.searchParams = new URLSearchParams();
     nav.replace.mockClear();
     flags.pools = false;
+    configStore.setState({ configStatus: "ready" });
   });
   afterEach(cleanup);
 
@@ -111,7 +117,33 @@ describe("ManualCreateAgentPage runtime guard", () => {
 
     flags.pools = false;
     mount();
-    expect(nav.replace).toHaveBeenCalledWith("/acme/agents/new");
+    expect(nav.replace).toHaveBeenCalledWith("/acme/agents/new?pool=claude");
+  });
+
+  // Cold load: flags arrive with the app config after the first render. A pool
+  // link must not be treated as a missing runtime meanwhile.
+  it("keeps a pool link while the flags load, then configures a pooled draft", () => {
+    nav.searchParams = new URLSearchParams("pool=claude");
+    configStore.setState({ configStatus: "loading" });
+    const view = mount();
+    expect(nav.replace).not.toHaveBeenCalled();
+
+    flags.pools = true;
+    configStore.setState({ configStatus: "ready" });
+    view.refresh();
+    expect(nav.replace).not.toHaveBeenCalled();
+    expect(formOptions.last).toMatchObject({ pool: { provider: "claude" } });
+  });
+
+  it("sends a pool link back to step 1 with the pool kept once flags settle off", () => {
+    nav.searchParams = new URLSearchParams("pool=claude");
+    configStore.setState({ configStatus: "loading" });
+    const view = mount();
+    expect(nav.replace).not.toHaveBeenCalled();
+
+    configStore.setState({ configStatus: "ready" });
+    view.refresh();
+    expect(nav.replace).toHaveBeenCalledWith("/acme/agents/new?pool=claude");
   });
 
   // Desktop: creating replaces the tab URL with the done page while this

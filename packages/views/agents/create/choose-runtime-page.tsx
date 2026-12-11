@@ -5,7 +5,7 @@ import { ChevronRight, Search } from "@multica/ui/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { agentBuilderSessionListOptions } from "@multica/core/agents";
 import { useAuthStore } from "@multica/core/auth";
-import { useFeatureEnabled } from "@multica/core/config";
+import { useConfigStore, useFeatureEnabled } from "@multica/core/config";
 import { AGENT_POOLS_V1_FLAG } from "@multica/core/feature-flags";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
@@ -26,16 +26,17 @@ import { buildRuntimeMachines } from "../../runtimes/components/runtime-machines
 import { buildPoolToolOptions } from "../components/pool-tools";
 import { CreateFlowFooter } from "./create-agent-footer";
 import { AgentCreateShell } from "./create-shell";
-import { buildRuntimeChoiceGroups, type HarnessOption } from "./runtime-choice";
+import {
+  buildRuntimeChoiceGroups,
+  seedRuntimeSelection,
+  type HarnessOption,
+  type RuntimeSelection,
+} from "./runtime-choice";
 import { RuntimeChoiceList, qoderChoiceState } from "./runtime-choice-list";
 import { createPathWithParams } from "./squad-param";
 import { UnfinishedDraftsBanner } from "./unfinished-drafts";
 
-type Selection =
-  | { kind: "runtime"; runtimeId: string }
-  | { kind: "qoder" }
-  | { kind: "pool"; provider: string }
-  | null;
+type Selection = RuntimeSelection;
 
 /** How often a starting Qoder runtime is re-fetched while this screen shows it. */
 const QODER_REGISTER_POLL_MS = 3_000;
@@ -70,7 +71,11 @@ export function ChooseRuntimePage({
   const squadId = navigation.searchParams.get("squad");
   const runtimeParam = navigation.searchParams.get("runtime");
   const poolsEnabled = useFeatureEnabled(AGENT_POOLS_V1_FLAG, false);
-  const poolParam = poolsEnabled ? navigation.searchParams.get("pool") : null;
+  // Flags arrive with the app config; until then a `?pool=` link waits.
+  const flagsSettled = useConfigStore(
+    (state) => state.configStatus === "ready" || state.configStatus === "error",
+  );
+  const poolParam = navigation.searchParams.get("pool");
   const currentUserId = useAuthStore((state) => state.user?.id ?? null);
 
   const { data: runtimes = [], isLoading: runtimesLoading } = useQuery(
@@ -137,17 +142,28 @@ export function ChooseRuntimePage({
   const seeded = useRef(false);
   useEffect(() => {
     if (seeded.current || runtimesLoading) return;
+    const seed = seedRuntimeSelection({
+      poolParam,
+      runtimeParam,
+      poolsEnabled,
+      flagsSettled,
+      poolProviders: poolTools.map((tool) => tool.provider),
+      qoderRuntimeId: qoderRuntime?.id ?? null,
+      hasRuntime: (id) => options.has(id),
+    });
+    if (seed === "wait") return;
     seeded.current = true;
-    if (poolParam && poolTools.some((tool) => tool.provider === poolParam)) {
-      setSelection({ kind: "pool", provider: poolParam });
-      return;
-    }
-    if (!runtimeParam) return;
-    if (qoderRuntime?.id === runtimeParam) setSelection({ kind: "qoder" });
-    else if (options.has(runtimeParam)) {
-      setSelection({ kind: "runtime", runtimeId: runtimeParam });
-    }
-  }, [runtimeParam, poolParam, poolTools, runtimesLoading, options, qoderRuntime]);
+    if (seed) setSelection(seed);
+  }, [
+    runtimeParam,
+    poolParam,
+    poolsEnabled,
+    flagsSettled,
+    poolTools,
+    runtimesLoading,
+    options,
+    qoderRuntime,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

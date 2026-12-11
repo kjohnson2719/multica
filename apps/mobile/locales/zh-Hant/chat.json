@@ -74,6 +74,7 @@
   "failure": {
     "invocation_not_allowed": "你已無權執行該 AI 代理，訊息未傳送。",
     "agent_runtime_required": "傳送訊息前，請先為該 AI 代理綁定執行時。",
+    "agent_pool_no_machine": "訊息未傳送：資源池中沒有機器能執行該 AI 代理的 CLI。",
     "runtime_access_denied": "訊息未傳送：{{detail}}",
     "default": "訊息無法傳送，請重試。",
     "runtime_access_recovery": "無法存取該 AI 代理的私有執行時。請將該執行時設為公開，或將 AI 代理綁定到可用的執行時。"
