@@ -466,18 +466,32 @@ func (h *Handler) GitHubConnect(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, GitHubConnectResponse{Configured: false})
 		return
 	}
-	slug := githubAppSlug()
 	state, err := signGitHubState(workspaceID, r.URL.Query().Get("desktop") == "1")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to sign state")
 		return
 	}
-	installURL := fmt.Sprintf(
-		"https://github.com/apps/%s/installations/new?state=%s",
-		url.PathEscape(slug),
-		url.QueryEscape(state),
-	)
-	writeJSON(w, http.StatusOK, GitHubConnectResponse{URL: installURL, Configured: true, ConnectionID: strings.Split(state, ".")[1]})
+	// Authorize first: the callback links every installation the user can
+	// manage, and sends them to the install page only when there is none. An
+	// App already installed on the account never returns from the install page.
+	writeJSON(w, http.StatusOK, GitHubConnectResponse{URL: h.githubAuthorizeURL(state), Configured: true, ConnectionID: strings.Split(state, ".")[1]})
+}
+
+func githubInstallURL(state string) string {
+	return fmt.Sprintf("https://github.com/apps/%s/installations/new?state=%s",
+		url.PathEscape(githubAppSlug()), url.QueryEscape(state))
+}
+
+// githubAuthorizeURL is GitHub's user-authorization URL for state. GitHub
+// returns to the App's first callback URL (the setup callback) unless the
+// API's public URL is configured.
+func (h *Handler) githubAuthorizeURL(state string) string {
+	u := fmt.Sprintf("%s/login/oauth/authorize?client_id=%s&state=%s",
+		strings.TrimRight(githubOAuthBase, "/"), url.QueryEscape(githubAppClientID()), url.QueryEscape(state))
+	if base := strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/"); base != "" {
+		u += "&redirect_uri=" + url.QueryEscape(base+"/api/github/setup")
+	}
+	return u
 }
 
 // GitHubSetupCallback (GET /api/github/setup) handles the redirect GitHub
@@ -508,15 +522,6 @@ func (h *Handler) GitHubSetupCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, settingsURL+"&github_error=invalid_state", http.StatusFound)
 		return
 	}
-	if installationIDStr == "" {
-		http.Redirect(w, r, settingsURL+"&github_error=missing_params", http.StatusFound)
-		return
-	}
-	installationID, err := strconv.ParseInt(installationIDStr, 10, 64)
-	if err != nil || installationID <= 0 {
-		http.Redirect(w, r, settingsURL+"&github_error=bad_installation_id", http.StatusFound)
-		return
-	}
 	wsUUID, err := parseStrictUUID(workspaceID)
 	if err != nil {
 		http.Redirect(w, r, settingsURL+"&github_error=bad_workspace", http.StatusFound)
@@ -533,26 +538,72 @@ func (h *Handler) GitHubSetupCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, settingsURL+"&github_error=verification_failed", http.StatusFound)
 		return
 	}
-	var inst db.GithubInstallation
-	existing := false
-	for _, row := range rows {
-		if row.InstallationID == installationID {
-			inst, existing = row, true
-			break
+	bound := func(installationID int64) (db.GithubInstallation, bool) {
+		for _, row := range rows {
+			if row.InstallationID == installationID {
+				return row, true
+			}
 		}
+		return db.GithubInstallation{}, false
 	}
+	finish := func(inst db.GithubInstallation) {
+		h.publish(protocol.EventGitHubInstallationCreated, workspaceID, "system", "", map[string]any{
+			"installation":  githubInstallationToBroadcast(inst),
+			"connection_id": connectionID,
+		})
+	}
+	done := func(inst db.GithubInstallation) {
+		if strings.HasPrefix(connectionID, "desktop-") {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, `<!doctype html><html lang="en"><meta charset="utf-8"><title>GitHub connected</title><body><h1>GitHub connected</h1><p>Return to Multica to confirm your repositories. You can close this tab.</p></body></html>`)
+			return
+		}
+		http.Redirect(w, r, settingsURL+"&github_connected=1&github_installation="+url.QueryEscape(uuidToString(inst.ID)), http.StatusFound)
+	}
+
+	// Back from Connect's user authorization: link every installation the
+	// user can manage, or install the App when there is none.
+	if installationIDStr == "" {
+		ids, err := manageableGitHubInstallations(r.Context(), q.Get("code"))
+		if err != nil {
+			slog.Warn("github: listing installations for connect failed", "err", err, "workspace_id", workspaceID)
+			http.Redirect(w, r, settingsURL+"&github_error="+githubOwnershipErrorCode(err), http.StatusFound)
+			return
+		}
+		if len(ids) == 0 {
+			http.Redirect(w, r, githubInstallURL(state), http.StatusFound)
+			return
+		}
+		var inst db.GithubInstallation
+		for _, id := range ids {
+			row, ok := bound(id)
+			if !ok {
+				if row, err = h.createGitHubInstallationBinding(r, wsUUID, id); err != nil {
+					slog.Error("github: failed to persist installation", "err", err, "installation_id", id)
+					http.Redirect(w, r, settingsURL+"&github_error=persist_failed", http.StatusFound)
+					return
+				}
+			}
+			finish(row)
+			inst = row
+		}
+		done(inst)
+		return
+	}
+	installationID, err := strconv.ParseInt(installationIDStr, 10, 64)
+	if err != nil || installationID <= 0 {
+		http.Redirect(w, r, settingsURL+"&github_error=bad_installation_id", http.StatusFound)
+		return
+	}
+	inst, existing := bound(installationID)
 	// Repository-selection updates may carry no OAuth code. Reuse only a
 	// binding this workspace already has, without recreating or changing it.
 	if !existing {
-		// An installation already on the account comes back from GitHub as an
-		// update, which carries no OAuth code. Send the user through GitHub's
-		// authorization once to get one; reauth marks the return so a declined
-		// authorization ends in an error instead of a loop.
-		if strings.TrimSpace(q.Get("code")) == "" && q.Get("reauth") == "" {
-			if authURL, ok := h.githubSetupReauthorizeURL(state, installationID); ok {
-				http.Redirect(w, r, authURL, http.StatusFound)
-				return
-			}
+		// An update return from the install page carries no code: authorize,
+		// and the code-only return above links it.
+		if strings.TrimSpace(q.Get("code")) == "" && githubAppClientID() != "" {
+			http.Redirect(w, r, h.githubAuthorizeURL(state), http.StatusFound)
+			return
 		}
 		if err := verifyGitHubInstallationOwnership(r.Context(), q.Get("code"), installationID); err != nil {
 			slog.Warn("github: refused unverified installation bind", "err", err,
@@ -560,71 +611,38 @@ func (h *Handler) GitHubSetupCallback(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, settingsURL+"&github_error="+githubOwnershipErrorCode(err), http.StatusFound)
 			return
 		}
-		// Resolve the installation against GitHub's API to capture display info.
-		// If the App auth is not configured we still create the row with the
-		// minimum we know; webhook events will refresh it as soon as one fires.
-		login, accountType, avatar := fetchInstallationAccount(r.Context(), installationID)
-
-		// Best-effort capture of the connecting user (may be nil if the public
-		// callback was hit without a session — e.g. user wasn't logged in to
-		// Multica when they finished the GitHub install). Either way we save
-		// the row so the workspace owner sees the connection on next reload.
-		connectedBy := pgtype.UUID{}
-		if userID := requestUserID(r); userID != "" {
-			if u, err := parseStrictUUID(userID); err == nil {
-				connectedBy = u
-			}
-		}
-
-		inst, err = h.Queries.CreateGitHubInstallation(r.Context(), db.CreateGitHubInstallationParams{
-			WorkspaceID:      wsUUID,
-			InstallationID:   installationID,
-			AccountLogin:     login,
-			AccountType:      accountType,
-			AccountAvatarUrl: ptrToText(avatar),
-			ConnectedByID:    connectedBy,
-		})
-		if err != nil {
+		if inst, err = h.createGitHubInstallationBinding(r, wsUUID, installationID); err != nil {
 			slog.Error("github: failed to persist installation", "err", err, "installation_id", installationID)
 			http.Redirect(w, r, settingsURL+"&github_error=persist_failed", http.StatusFound)
 			return
 		}
-		inst, err = h.consumePendingGitHubInstallation(r.Context(), inst)
-		if err != nil {
-			slog.Error("github: failed to apply pending installation metadata", "err", err, "installation_id", installationID)
-			http.Redirect(w, r, settingsURL+"&github_error=persist_failed", http.StatusFound)
-			return
-		}
 	}
-	h.publish(protocol.EventGitHubInstallationCreated, workspaceID, "system", "", map[string]any{
-		"installation":  githubInstallationToBroadcast(inst),
-		"connection_id": connectionID,
-	})
-	if strings.HasPrefix(connectionID, "desktop-") {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, `<!doctype html><html lang="en"><meta charset="utf-8"><title>GitHub connected</title><body><h1>GitHub connected</h1><p>Return to Multica to confirm your repositories. You can close this tab.</p></body></html>`)
-		return
-	}
-	http.Redirect(w, r, settingsURL+"&github_connected=1&github_installation="+url.QueryEscape(uuidToString(inst.ID)), http.StatusFound)
+	finish(inst)
+	done(inst)
 }
 
-// githubSetupReauthorizeURL is GitHub's user-authorization URL that returns to
-// the setup callback for installationID with the same state. False when the
-// API's public URL or the App's client ID is not configured.
-func (h *Handler) githubSetupReauthorizeURL(state string, installationID int64) (string, bool) {
-	clientID := githubAppClientID()
-	base := strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/")
-	if clientID == "" || base == "" {
-		return "", false
+// createGitHubInstallationBinding links a verified installation to the
+// workspace, recording the connecting user when the request has a session.
+func (h *Handler) createGitHubInstallationBinding(r *http.Request, wsUUID pgtype.UUID, installationID int64) (db.GithubInstallation, error) {
+	login, accountType, avatar := fetchInstallationAccount(r.Context(), installationID)
+	connectedBy := pgtype.UUID{}
+	if userID := requestUserID(r); userID != "" {
+		if u, err := parseStrictUUID(userID); err == nil {
+			connectedBy = u
+		}
 	}
-	redirect := fmt.Sprintf("%s/api/github/setup?installation_id=%d&reauth=1", base, installationID)
-	return fmt.Sprintf(
-		"%s/login/oauth/authorize?client_id=%s&state=%s&redirect_uri=%s",
-		strings.TrimRight(githubOAuthBase, "/"),
-		url.QueryEscape(clientID),
-		url.QueryEscape(state),
-		url.QueryEscape(redirect),
-	), true
+	inst, err := h.Queries.CreateGitHubInstallation(r.Context(), db.CreateGitHubInstallationParams{
+		WorkspaceID:      wsUUID,
+		InstallationID:   installationID,
+		AccountLogin:     login,
+		AccountType:      accountType,
+		AccountAvatarUrl: ptrToText(avatar),
+		ConnectedByID:    connectedBy,
+	})
+	if err != nil {
+		return inst, err
+	}
+	return h.consumePendingGitHubInstallation(r.Context(), inst)
 }
 
 func (h *Handler) consumePendingGitHubInstallation(ctx context.Context, inst db.GithubInstallation) (db.GithubInstallation, error) {
