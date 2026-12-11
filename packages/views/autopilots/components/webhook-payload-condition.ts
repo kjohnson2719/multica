@@ -6,6 +6,10 @@ import type {
 
 export type ConditionOp = WebhookPayloadCondition["op"];
 
+// Ops that take no value. `present` is API-only: the editor does not offer it,
+// but must round-trip a rule saved through the API.
+export const isValuelessOp = (op: ConditionOp) => op === "exists" || op === "present";
+
 export const CONDITION_OPS: ConditionOp[] = ["equals", "not_equals", "contains", "in", "exists"];
 
 // Mirror server limits so the editor never builds a row the API rejects.
@@ -76,7 +80,7 @@ export function buildCondition(draft: ConditionDraft): WebhookPayloadCondition |
   const path = draft.path.trim();
   if (!path || path.split(".").some((seg) => seg === "")) return null;
   if (Array.from(path).length > MAX_CONDITION_PATH_LENGTH) return null;
-  if (draft.op === "exists") return { path, op: "exists" };
+  if (isValuelessOp(draft.op)) return { path, op: draft.op };
   if (!draft.value.trim()) return null;
   const condition: WebhookPayloadCondition = { path, op: draft.op };
   if (draft.op === "in") {

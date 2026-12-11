@@ -367,7 +367,8 @@
       "not_equals": "같지 않음",
       "contains": "포함",
       "in": "다음 중 하나",
-      "exists": "존재"
+      "exists": "존재",
+      "present": "존재(null 포함)"
     },
     "event_filter_condition_path_label": "Payload 필드",
     "event_filter_condition_path_placeholder": "Payload 필드 (예: pull_request.base.ref)",

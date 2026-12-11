@@ -388,7 +388,8 @@
       "not_equals": "не равно",
       "contains": "содержит",
       "in": "одно из",
-      "exists": "существует"
+      "exists": "существует",
+      "present": "присутствует"
     },
     "event_filter_condition_path_label": "Поле содержимого",
     "event_filter_condition_path_placeholder": "Поле содержимого, например pull_request.base.ref",

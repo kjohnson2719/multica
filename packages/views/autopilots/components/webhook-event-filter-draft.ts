@@ -7,6 +7,7 @@ import {
   MAX_CONDITION_PATH_LENGTH,
   MAX_CONDITION_VALUES,
   buildCondition,
+  isValuelessOp,
   parseConditionValue,
   splitConditionValues,
   type ConditionOp,
@@ -71,7 +72,7 @@ export function conditionValueToText(value: WebhookPayloadConditionValue, inList
 
 function conditionToDraft(c: WebhookPayloadCondition): ConditionRowDraft {
   const value =
-    c.op === "exists"
+    isValuelessOp(c.op)
       ? ""
       : c.op === "in"
         ? (c.values ?? []).map((v) => conditionValueToText(v, true)).join(", ")
@@ -108,7 +109,7 @@ function conditionErrors(
   ) {
     errors.path = "path_invalid";
   }
-  if (row.op !== "exists") {
+  if (!isValuelessOp(row.op)) {
     const values = splitConditionValues(row.value);
     if (row.op === "in" ? values.length === 0 : !row.value.trim()) errors.value = "value_required";
     else if (row.op === "in" && values.length > MAX_CONDITION_VALUES) errors.value = "values_too_many";

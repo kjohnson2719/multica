@@ -18,6 +18,7 @@ import { useT } from "../../i18n";
 import { useConfigStore } from "@multica/core/config";
 import {
   CONDITION_OPS,
+  isValuelessOp,
   MAX_CONDITIONS,
   MAX_CONDITION_PATH_LENGTH,
   MAX_CONDITION_VALUES,
@@ -247,7 +248,7 @@ export function WebhookEventFilterSection({
                           <SelectTrigger
                             size="sm"
                             aria-label={t(($) => $.dialog.event_filter_condition_op_label)}
-                            className={cn("text-caption", row.op === "exists" ? "w-full" : "w-28 shrink-0")}
+                            className={cn("text-caption", isValuelessOp(row.op) ? "w-full" : "w-28 shrink-0")}
                           >
                             <SelectValue />
                           </SelectTrigger>
@@ -259,7 +260,7 @@ export function WebhookEventFilterSection({
                             ))}
                           </SelectContent>
                         </Select>
-                        {row.op !== "exists" && (
+                        {!isValuelessOp(row.op) && (
                           <>
                             <div className="min-w-0 flex-1">
                               <input

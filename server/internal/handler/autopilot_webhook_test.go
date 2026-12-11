@@ -393,6 +393,10 @@ func TestWebhookEventAllowedByTriggerScope_ConditionOps(t *testing.T) {
 		{"exists", `{"path":"items.*.tag","op":"exists"}`, true},
 		{"exists on missing path", `{"path":"merged_at","op":"exists"}`, false},
 		{"exists ignores null", `{"path":"closed_at","op":"exists"}`, false},
+		{"present on null", `{"path":"closed_at","op":"present"}`, true},
+		{"present on value", `{"path":"status","op":"present"}`, true},
+		{"present on missing path", `{"path":"merged_at","op":"present"}`, false},
+		{"present wildcard", `{"path":"items.*.tag","op":"present"}`, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -414,14 +418,15 @@ func TestValidateWebhookEventFilters_Conditions(t *testing.T) {
 	}
 
 	invalid := map[string]string{
-		"empty path":        `{"path":"","op":"equals","value":"x"}`,
-		"empty segment":     `{"path":"sender..type","op":"equals","value":"x"}`,
-		"unknown op":        `{"path":"sender.type","op":"matches","value":"x"}`,
-		"missing value":     `{"path":"sender.type","op":"equals"}`,
-		"object value":      `{"path":"sender.type","op":"equals","value":{"a":1}}`,
-		"contains non-text": `{"path":"sender.type","op":"contains","value":1}`,
-		"empty in":          `{"path":"sender.type","op":"in","values":[]}`,
-		"exists with value": `{"path":"sender.type","op":"exists","value":"x"}`,
+		"empty path":         `{"path":"","op":"equals","value":"x"}`,
+		"empty segment":      `{"path":"sender..type","op":"equals","value":"x"}`,
+		"unknown op":         `{"path":"sender.type","op":"matches","value":"x"}`,
+		"missing value":      `{"path":"sender.type","op":"equals"}`,
+		"object value":       `{"path":"sender.type","op":"equals","value":{"a":1}}`,
+		"contains non-text":  `{"path":"sender.type","op":"contains","value":1}`,
+		"empty in":           `{"path":"sender.type","op":"in","values":[]}`,
+		"exists with value":  `{"path":"sender.type","op":"exists","value":"x"}`,
+		"present with value": `{"path":"sender.type","op":"present","value":"x"}`,
 	}
 	for name, cond := range invalid {
 		t.Run(name, func(t *testing.T) {
@@ -433,6 +438,11 @@ func TestValidateWebhookEventFilters_Conditions(t *testing.T) {
 				t.Fatal("expected validation error")
 			}
 		})
+	}
+
+	err := validateWebhookPayloadCondition(WebhookPayloadCondition{Path: "a", Op: payloadOpPresent, Value: "x"})
+	if err == nil || !strings.Contains(err.Error(), "present takes no value") {
+		t.Fatalf("present with a value: got %v", err)
 	}
 
 	tooMany := WebhookEventFilter{Event: "pull_request"}

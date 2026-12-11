@@ -659,6 +659,7 @@ const (
 	payloadOpContains  = "contains"
 	payloadOpIn        = "in"
 	payloadOpExists    = "exists"
+	payloadOpPresent   = "present"
 )
 
 const webhookPathWildcard = "*"
@@ -732,8 +733,12 @@ func validateWebhookPayloadCondition(c WebhookPayloadCondition) error {
 		if c.Value != nil || len(c.Values) > 0 {
 			return errors.New("exists takes no value")
 		}
+	case payloadOpPresent:
+		if c.Value != nil || len(c.Values) > 0 {
+			return errors.New("present takes no value")
+		}
 	default:
-		return fmt.Errorf("op must be one of %s, %s, %s, %s, %s", payloadOpEquals, payloadOpNotEquals, payloadOpContains, payloadOpIn, payloadOpExists)
+		return fmt.Errorf("op must be one of %s, %s, %s, %s, %s, %s", payloadOpEquals, payloadOpNotEquals, payloadOpContains, payloadOpIn, payloadOpExists, payloadOpPresent)
 	}
 	return nil
 }
@@ -930,11 +935,15 @@ func webhookActionAllowed(allowed, candidates []string) bool {
 // (a "*" segment fans out over array elements). equals, contains, in and
 // exists hold when any value matches; not_equals holds when none does. A
 // missing path never matches. An empty wildcard expansion satisfies
-// not_equals; exists ignores JSON nulls.
+// not_equals; exists ignores JSON nulls, while present holds for any
+// resolved key, null included.
 func webhookPayloadConditionHolds(c WebhookPayloadCondition, payload any) bool {
 	values, found := resolveWebhookPayloadPath(payload, strings.Split(c.Path, "."))
 	if !found {
 		return false
+	}
+	if c.Op == payloadOpPresent {
+		return true
 	}
 	if c.Op == payloadOpNotEquals {
 		for _, got := range values {

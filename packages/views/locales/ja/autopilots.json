@@ -367,7 +367,8 @@
       "not_equals": "等しくない",
       "contains": "含む",
       "in": "いずれか",
-      "exists": "存在する"
+      "exists": "存在する",
+      "present": "存在する（null を含む）"
     },
     "event_filter_condition_path_label": "Payload のフィールド",
     "event_filter_condition_path_placeholder": "Payload のフィールド（例: pull_request.base.ref）",

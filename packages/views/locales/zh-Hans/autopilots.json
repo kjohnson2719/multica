@@ -367,7 +367,8 @@
       "not_equals": "不是",
       "contains": "包含",
       "in": "是其中之一",
-      "exists": "存在"
+      "exists": "存在",
+      "present": "存在（含 null）"
     },
     "event_filter_condition_path_label": "Payload 字段",
     "event_filter_condition_path_placeholder": "Payload 字段，例如 pull_request.base.ref",
