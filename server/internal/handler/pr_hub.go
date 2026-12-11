@@ -3,11 +3,13 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
@@ -102,6 +104,7 @@ type PRHubListResponse struct {
 
 // workspaceRepoSet returns the workspace's registered repos as lowercase
 // "owner/name" keys. Entries that are not GitHub URLs are skipped.
+// Used by the hand-off endpoint (Task 10); do not remove as dead code.
 func (h *Handler) workspaceRepoSet(ctx context.Context, wsID pgtype.UUID) (map[string]bool, error) {
 	ws, err := h.Queries.GetWorkspace(ctx, wsID)
 	if err != nil {
@@ -126,11 +129,31 @@ func (h *Handler) prHubAgentNames(ctx context.Context, wsID pgtype.UUID) (map[st
 	if err != nil {
 		return nil, err
 	}
-	names := make(map[string]string, len(agents))
+	display := make([]string, 0, len(agents))
 	for _, a := range agents {
-		names[execenv.SanitizeAgentBranchName(a.Name)] = a.Name
+		display = append(display, a.Name)
 	}
-	return names, nil
+	return agentBranchNames(display), nil
+}
+
+// agentBranchNames maps branch segments to display names. A segment that more
+// than one agent sanitizes to is ambiguous, so it is left unmapped rather than
+// attributed to whichever agent happened to be listed last.
+func agentBranchNames(displayNames []string) map[string]string {
+	names := make(map[string]string, len(displayNames))
+	ambiguous := map[string]bool{}
+	for _, name := range displayNames {
+		segment := execenv.SanitizeAgentBranchName(name)
+		if _, taken := names[segment]; taken {
+			ambiguous[segment] = true
+			continue
+		}
+		names[segment] = name
+	}
+	for segment := range ambiguous {
+		delete(names, segment)
+	}
+	return names
 }
 
 // jsonArrayOrEmpty keeps a stored JSON array as is and falls back to [] so the
@@ -205,8 +228,13 @@ func (h *Handler) ListPullRequests(w http.ResponseWriter, r *http.Request) {
 
 	var viewerLogin *string
 	if userUUID, err := util.ParseUUID(userID); err == nil {
-		if user, err := h.Queries.GetUser(ctx, userUUID); err == nil {
+		user, err := h.Queries.GetUser(ctx, userUUID)
+		switch {
+		case err == nil:
 			viewerLogin = textToPtr(user.GithubLogin)
+		case !errors.Is(err, pgx.ErrNoRows):
+			fail("viewer", err)
+			return
 		}
 	}
 
@@ -272,7 +300,12 @@ func (h *Handler) ListPullRequests(w http.ResponseWriter, r *http.Request) {
 	if resp.StaleRepos == nil {
 		resp.StaleRepos = []string{}
 	}
-	if newest, err := h.Queries.GetPRHubNewestSync(ctx, wsUUID); err == nil && newest.Valid {
+	newest, err := h.Queries.GetPRHubNewestSync(ctx, wsUUID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		fail("newest sync", err)
+		return
+	}
+	if err == nil && newest.Valid {
 		s := timestampToString(newest)
 		resp.SyncedAt = &s
 	}

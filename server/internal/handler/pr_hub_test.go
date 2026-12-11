@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -120,6 +121,9 @@ func newPRHubFixture(t *testing.T, manager *prhub.Manager) *prHubFixture {
 	})
 	f.Cleanup(t, `DELETE FROM pr_hub_pull_request WHERE workspace_id = $1`, f.WorkspaceID)
 	f.Cleanup(t, `DELETE FROM pr_hub_hidden_repo WHERE workspace_id = $1`, f.WorkspaceID)
+	// Registered in this order so the link rows go before the PR rows.
+	f.Cleanup(t, `DELETE FROM github_pull_request WHERE workspace_id = $1`, f.WorkspaceID)
+	f.Cleanup(t, `DELETE FROM issue_pull_request WHERE issue_id IN (SELECT id FROM issue WHERE workspace_id = $1)`, f.WorkspaceID)
 
 	orig := testHandler.PRHub
 	testHandler.PRHub = manager
@@ -290,5 +294,66 @@ func TestListPullRequestsBotModeLabelsUnmatchedAppPRs(t *testing.T) {
 	}
 	if items[1].AgentName != nil {
 		t.Fatalf("human PR agent_name = %q, want null", *items[1].AgentName)
+	}
+}
+
+func TestListPullRequestsLinkedIssuesSkipHiddenProjects(t *testing.T) {
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	p.seedPR(t, "acme/api", 7, "open", "feature/x", "octocat", time.Hour)
+	outsider := p.f.User(t, "Outsider", "outsider-"+uuid.NewString()[:8]+"@example.test")
+	insider := p.f.User(t, "Insider", "insider-"+uuid.NewString()[:8]+"@example.test")
+
+	p.f.Member(t, p.ws, outsider, "member")
+	p.f.Member(t, p.ws, insider, "member")
+	secretProject := p.f.Project(t, "secret project", testutil.Cols{"visibility": "private"})
+	p.f.InsertNoID(t, "project_member", testutil.Cols{"workspace_id": p.ws, "project_id": secretProject, "user_id": insider},
+		"project_id = $1 AND user_id = $2", secretProject, insider)
+	secretIssue := p.f.Issue(t, "Secret work", testutil.Cols{"project_id": secretProject})
+	openIssue := p.f.Issue(t, "Open work")
+
+	var ghPR string
+	p.f.QueryRow(t, `INSERT INTO github_pull_request
+		(workspace_id, installation_id, repo_owner, repo_name, pr_number, title, state, html_url, pr_created_at, pr_updated_at)
+		VALUES ($1, 1, 'acme', 'api', 7, 'PR', 'open', 'https://github.com/acme/api/pull/7', now(), now())
+		RETURNING id`, p.ws).Scan(&ghPR)
+	for _, issue := range []string{secretIssue, openIssue} {
+		p.f.Exec(t, `INSERT INTO issue_pull_request (issue_id, pull_request_id) VALUES ($1, $2)`, issue, ghPR)
+	}
+
+	linkedIDs := func(userID string) []string {
+		items := p.list(t, userID).Items
+		if len(items) != 1 {
+			t.Fatalf("items = %d, want 1", len(items))
+		}
+		var ids []string
+		for _, li := range items[0].LinkedIssues {
+			ids = append(ids, li.ID)
+		}
+		return ids
+	}
+	if got := linkedIDs(outsider); !slices.Equal(got, []string{openIssue}) {
+		t.Fatalf("outsider sees linked issues %v, want only %s", got, openIssue)
+	}
+	if got := linkedIDs(insider); len(got) != 2 {
+		t.Fatalf("project member sees linked issues %v, want both", got)
+	}
+}
+
+func TestAgentBranchNames(t *testing.T) {
+	tests := []struct {
+		name  string
+		names []string
+		want  map[string]string
+	}{
+		{"distinct agents", []string{"Atlas", "Code Bot"}, map[string]string{"atlas": "Atlas", "code-bot": "Code Bot"}},
+		{"colliding names are unmapped", []string{"Atlas", "atlas", "Code Bot"}, map[string]string{"code-bot": "Code Bot"}},
+		{"three-way collision stays unmapped", []string{"A B", "a-b", "A_B"}, map[string]string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := agentBranchNames(tt.names); !maps.Equal(got, tt.want) {
+				t.Fatalf("agentBranchNames(%v) = %v, want %v", tt.names, got, tt.want)
+			}
+		})
 	}
 }
