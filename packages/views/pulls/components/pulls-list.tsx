@@ -89,7 +89,7 @@ function GroupHeader({
   );
 }
 
-const GROUP_DOT: Record<PullGroup, string> = {
+export const GROUP_DOT: Record<PullGroup, string> = {
   needs_work: "bg-destructive",
   ready_to_merge: "bg-success",
   in_review: "bg-warning",

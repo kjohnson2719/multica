@@ -20,11 +20,18 @@ const stop = (event: MouseEvent) => event.stopPropagation();
 
 /** Compact ages for the list's narrow columns: 5m, 3h, 6d, 3w. */
 export function useCompactAge() {
-  const { t } = useT("pulls");
+  const duration = useCompactDuration();
   return (iso: string | null, now: number): string => {
     const at = iso ? Date.parse(iso) : NaN;
-    if (Number.isNaN(at)) return "";
-    const minutes = Math.max(1, Math.floor((now - at) / 60_000));
+    return Number.isNaN(at) ? "" : duration(now - at);
+  };
+}
+
+/** A span of milliseconds in the same compact form as useCompactAge. */
+export function useCompactDuration() {
+  const { t } = useT("pulls");
+  return (ms: number): string => {
+    const minutes = Math.max(1, Math.floor(ms / 60_000));
     if (minutes < 60) return t(($) => $.age.minutes, { count: minutes });
     const hours = Math.floor(minutes / 60);
     if (hours < 24) return t(($) => $.age.hours, { count: hours });

@@ -34,8 +34,10 @@ import { prKey } from "../copy";
 import { usePullActions } from "../use-pull-actions";
 import { usePullsSelectedPr, usePullsUrlState } from "../use-pulls-url-state";
 import { BulkBar } from "./bulk-bar";
+import { ChartBand } from "./chart-band";
 import { DetailPane } from "./detail-pane";
 import { FilterBar } from "./filter-bar";
+import { InsightsView } from "./insights-view";
 import { PullsList } from "./pulls-list";
 
 const EMPTY_ITEMS: PullItem[] = [];
@@ -206,15 +208,20 @@ function PullsPageContent({ wsId }: { wsId: string }) {
   );
   // A saved view's filters are already in the URL, so it lists like Everyone.
   const viewKey = BUILTIN.has(state.view) ? state.view : "everyone";
-  // One clock reading per change keeps the rows (and their ages) stable between renders.
-  const { rows, now } = useMemo(() => {
+  // One clock reading per change keeps the rows (and their ages) stable between
+  // renders. The chart band counts the view before its status filter.
+  const { rows, bandRows, now } = useMemo(() => {
     const at = Date.now();
-    const filters = { author: state.author, status: state.status, issue: state.issue };
+    const filters = { author: state.author, issue: state.issue };
+    const beforeStatus = scoped.filter(
+      (pr) => inView(pr, viewKey, viewer, at) && matches(pr, filters, state.q),
+    );
     return {
       now: at,
-      rows: scoped.filter(
-        (pr) => inView(pr, viewKey, viewer, at) && matches(pr, filters, state.q),
-      ),
+      bandRows: beforeStatus,
+      rows: state.status
+        ? beforeStatus.filter((pr) => matches(pr, { status: state.status }, ""))
+        : beforeStatus,
     };
   }, [scoped, viewKey, viewer, state.author, state.status, state.issue, state.q]);
   const authors = useMemo(
@@ -327,15 +334,27 @@ function PullsPageContent({ wsId }: { wsId: string }) {
         )}
       </PageHeader>
 
-      {insights ? null : (
+      {insights ? (
+        <InsightsView
+          wsId={wsId}
+          repo={state.repo}
+          onAuthor={(author) => set({ view: "everyone", author })}
+        />
+      ) : (
         <>
           {list && list.stale_repos.length > 0 && <StaleReposNotice repos={list.stale_repos} />}
           <FilterBar state={state} authors={authors} viewer={viewer} onChange={set} />
           <div className="flex min-h-0 flex-1" onKeyDown={onKeyDown}>
             <div className="relative flex min-w-0 flex-1 flex-col">
-              {/* Chart band slot: the status mix of this view sits here, above
-                  the list, while Charts is on and no PR is open. */}
-              {band && !selected && <div data-slot="pulls-chart-band" />}
+              {/* The status mix of this view, while Charts is on and no PR is open. */}
+              {band && !selected && (
+                <ChartBand
+                  rows={bandRows}
+                  now={now}
+                  status={state.status}
+                  onStatus={(status) => set({ status })}
+                />
+              )}
               <div className="@container min-h-0 flex-1 overflow-y-auto">
                 {!list && isError ? (
                   <CollectionPageState
