@@ -162,7 +162,8 @@ func init() {
 	agentCreateCmd.Flags().String("description", "", "Agent description")
 	agentCreateCmd.Flags().String("instructions", "", "Agent instructions")
 	agentCreateCmd.Flags().String("conversation-starters", "", "Conversation starters as a JSON array of {\"label\",\"prompt\"} objects (at most 3; label ≤80, prompt ≤4000). Shown above the Chat composer; selecting one fills the composer and does not start a run. Omit to default to none.")
-	agentCreateCmd.Flags().String("runtime-id", "", "Runtime ID (required)")
+	agentCreateCmd.Flags().String("runtime-id", "", "Runtime ID (required unless --pool-provider is set)")
+	agentCreateCmd.Flags().String("pool-provider", "", "Create a pooled agent that runs on any pool machine with this built-in tool (e.g. claude, codex), instead of binding it to --runtime-id")
 	agentCreateCmd.Flags().String("runtime-config", "", "Runtime config as JSON string")
 	agentCreateCmd.Flags().String("model", "", "Model identifier (e.g. claude-sonnet-4-6, openai/gpt-4o). Prefer this over passing --model in --custom-args.")
 	agentCreateCmd.Flags().String("thinking-level", "", "Reasoning/effort level for the agent's runtime (e.g. Claude: low|medium|high|xhigh|max; Codex values come from the runtime model catalog). The set is runtime/model-specific; malformed values are rejected server-side and the daemon validates the exact model/level pair. Some runtimes (e.g. hermes) expose no reasoning control and reject every value. Empty = runtime default.")
@@ -186,7 +187,8 @@ func init() {
 	agentUpdateCmd.Flags().String("description", "", "New description")
 	agentUpdateCmd.Flags().String("instructions", "", "New instructions")
 	agentUpdateCmd.Flags().String("conversation-starters", "", "New conversation starters as a JSON array of {\"label\",\"prompt\"} objects (at most 3; label ≤80, prompt ≤4000). Pass '[]' to clear. Omit to leave the stored value unchanged.")
-	agentUpdateCmd.Flags().String("runtime-id", "", "New runtime ID")
+	agentUpdateCmd.Flags().String("runtime-id", "", "New runtime ID; a pooled agent becomes bound to it")
+	agentUpdateCmd.Flags().String("pool-provider", "", "Make the agent pooled with this built-in tool (e.g. claude, codex), or change a pooled agent's tool")
 	agentUpdateCmd.Flags().String("runtime-config", "", "New runtime config as JSON string")
 	agentUpdateCmd.Flags().String("model", "", "New model identifier. Pass an empty string to clear and fall back to the runtime default.")
 	agentUpdateCmd.Flags().String("thinking-level", "", "New reasoning/effort level for the agent's runtime (e.g. Claude: low|medium|high|xhigh|max; Codex values come from the runtime model catalog). The set is runtime/model-specific; malformed values are rejected server-side and the daemon validates the exact model/level pair. Some runtimes (e.g. hermes) expose no reasoning control and reject every value. Pass an empty string to clear and fall back to the runtime default.")
@@ -664,13 +666,18 @@ func runAgentCreate(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("--name is required")
 	}
 	runtimeID, _ := cmd.Flags().GetString("runtime-id")
-	if runtimeID == "" {
-		return fmt.Errorf("--runtime-id is required")
-	}
-
-	body := map[string]any{
-		"name":       name,
-		"runtime_id": runtimeID,
+	poolProvider, _ := cmd.Flags().GetString("pool-provider")
+	body := map[string]any{"name": name}
+	switch {
+	case runtimeID != "" && poolProvider != "":
+		return fmt.Errorf("--runtime-id and --pool-provider are mutually exclusive")
+	case poolProvider != "":
+		body["placement_mode"] = "pooled"
+		body["pool_provider"] = poolProvider
+	case runtimeID != "":
+		body["runtime_id"] = runtimeID
+	default:
+		return fmt.Errorf("--runtime-id or --pool-provider is required")
 	}
 	if v, _ := cmd.Flags().GetString("description"); v != "" {
 		body["description"] = v
@@ -775,9 +782,19 @@ func runAgentUpdate(cmd *cobra.Command, args []string) error {
 	if err := applyConversationStartersFlag(cmd, body); err != nil {
 		return err
 	}
+	if cmd.Flags().Changed("runtime-id") && cmd.Flags().Changed("pool-provider") {
+		return fmt.Errorf("--runtime-id and --pool-provider are mutually exclusive")
+	}
 	if cmd.Flags().Changed("runtime-id") {
 		v, _ := cmd.Flags().GetString("runtime-id")
 		body["runtime_id"] = v
+		// Binding to a runtime is also how a pooled agent goes back to bound
+		body["placement_mode"] = "bound"
+	}
+	if cmd.Flags().Changed("pool-provider") {
+		v, _ := cmd.Flags().GetString("pool-provider")
+		body["placement_mode"] = "pooled"
+		body["pool_provider"] = v
 	}
 	if cmd.Flags().Changed("runtime-config") {
 		v, _ := cmd.Flags().GetString("runtime-config")
