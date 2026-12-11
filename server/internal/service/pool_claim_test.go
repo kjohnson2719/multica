@@ -228,6 +228,27 @@ func TestPooledConcurrencyCapIsPerMachine(t *testing.T) {
 		t.Fatalf("claim_decision_total{runtime,no_capacity} = %v, want 1", got)
 	}
 
+	// Machine three: the claiming runtime itself is idle, but a sibling runtime
+	// on the SAME daemon (another tool) holds this agent's active task. The
+	// agent is not pool-eligible on the codex sibling, so placement could never
+	// put it there; the row is constructed directly to prove the cap counts
+	// the whole machine (daemon_id), not just the claiming runtime.
+	m3 := p.poolRuntime(t, "machine three claude", "m3")
+	m3Sibling := p.poolRuntime(t, "machine three codex", "m3", testutil.Cols{"provider": "codex"})
+	p.pooledTask(t, agentID, m3Sibling, "", testutil.Cols{"status": "running", "dispatched_at": testutil.Raw("now()"), "started_at": testutil.Raw("now()")})
+	onM3 := p.pooledTask(t, agentID, m3, "")
+
+	claimed, err = p.svc.claimTask(ctx, util.MustParseUUID(agentID), util.MustParseUUID(m3), claimScope{claimPath: claimPathRuntime, candidates: 1})
+	if err != nil {
+		t.Fatalf("claim on m3: %v", err)
+	}
+	if claimed != nil {
+		t.Fatalf("m3 claimed %s while the agent already runs a task on a sibling runtime of the same machine", util.UUIDToString(claimed.ID))
+	}
+	if got := claimDecisionCount(t, m, claimPathRuntime, claimOutcomeNoCapacity, claimReasonAgentConcurrencyCap); got != 2 {
+		t.Fatalf("claim_decision_total{runtime,no_capacity} = %v, want 2", got)
+	}
+
 	claimed, err = p.svc.claimTask(ctx, util.MustParseUUID(agentID), util.MustParseUUID(m2), claimScope{claimPath: claimPathRuntime, candidates: 1})
 	if err != nil {
 		t.Fatalf("claim on m2: %v", err)
@@ -237,6 +258,9 @@ func TestPooledConcurrencyCapIsPerMachine(t *testing.T) {
 	}
 	if got := p.taskStatus(t, onM1); got != "queued" {
 		t.Fatalf("m1 task status = %q, want queued", got)
+	}
+	if got := p.taskStatus(t, onM3); got != "queued" {
+		t.Fatalf("m3 task status = %q, want queued", got)
 	}
 }
 
