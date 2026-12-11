@@ -3,16 +3,25 @@ package handler
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/prhub"
+	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 func TestRequirePRHubReturns404WhenOff(t *testing.T) {
@@ -91,5 +100,195 @@ func TestWebhookPullRequestReviewNotifiesHub(t *testing.T) {
 	post()
 	if len(got) != 1 || got[0] != (call{"pull_request_review", body}) {
 		t.Fatalf("flag on: want one pull_request_review delivery with the posted body, got %v", got)
+	}
+}
+
+// prHubFixture is a fresh workspace with the hub flag on, so list tests see
+// only the rows they seed.
+type prHubFixture struct {
+	f      *testutil.Fixture
+	ws     string
+	wsUUID pgtype.UUID
+}
+
+func newPRHubFixture(t *testing.T, manager *prhub.Manager) *prHubFixture {
+	t.Helper()
+	f := testutil.New(testPool, testWorkspaceID, testUserID)
+	f.WorkspaceID = f.Workspace(t, "PR hub list", "pr-hub-"+uuid.NewString()[:8], testutil.Cols{
+		"issue_prefix": "ACM",
+		"repos":        testutil.Raw(`'[{"url":"https://github.com/acme/api.git"},{"url":"git@github.com:acme/web.git"}]'::jsonb`),
+	})
+	f.Cleanup(t, `DELETE FROM pr_hub_pull_request WHERE workspace_id = $1`, f.WorkspaceID)
+	f.Cleanup(t, `DELETE FROM pr_hub_hidden_repo WHERE workspace_id = $1`, f.WorkspaceID)
+
+	orig := testHandler.PRHub
+	testHandler.PRHub = manager
+	t.Cleanup(func() { testHandler.PRHub = orig })
+	withFeatureFlag(t, testHandler, featureflags.PRHub, true)
+
+	return &prHubFixture{f: f, ws: f.WorkspaceID, wsUUID: parseUUID(f.WorkspaceID)}
+}
+
+func (p *prHubFixture) seedPR(t *testing.T, repo string, number int, state, head, author string, updatedAgo time.Duration) {
+	t.Helper()
+	owner, name, _ := strings.Cut(repo, "/")
+	p.f.Exec(t, `INSERT INTO pr_hub_pull_request
+		(workspace_id, installation_id, repo_owner, repo_name, number, node_id, title, url, state,
+		 author_login, author_type, head_ref, head_sha, base_ref, gh_created_at, gh_updated_at)
+		VALUES ($1, 1, $2, $3, $4, 'node', $5, $6, $7, $8, 'User', $9, 'abc123', 'main', now() - interval '10 days', now() - $10::interval)`,
+		p.ws, owner, name, number, fmt.Sprintf("PR %s#%d", repo, number),
+		fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), state, author, head,
+		fmt.Sprintf("%d seconds", int(updatedAgo.Seconds())))
+}
+
+func (p *prHubFixture) list(t *testing.T, userID string) PRHubListResponse {
+	t.Helper()
+	req := newRequest(http.MethodGet, "/api/pull-requests", nil)
+	req.Header.Set("X-Workspace-ID", p.ws)
+	if userID != "" {
+		req.Header.Set("X-User-ID", userID)
+	}
+	rec := httptest.NewRecorder()
+	testHandler.ListPullRequests(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ListPullRequests: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp PRHubListResponse
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func TestListPullRequests(t *testing.T) {
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	p.seedPR(t, "acme/api", 1, "open", "feature/old", "octocat", 3*time.Hour)
+	p.seedPR(t, "acme/api", 2, "draft", "agent/atlas/acm-1-x", "octocat", 1*time.Hour)
+	p.seedPR(t, "acme/api", 3, "merged", "feature/done", "octocat", 2*time.Hour)
+	p.seedPR(t, "acme/web", 4, "open", "feature/web", "hubot", 2*time.Hour)
+	p.seedPR(t, "acme/hidden", 5, "open", "feature/secret", "octocat", 30*time.Minute)
+	p.seedPR(t, "other/lib", 6, "open", "feature/lib", "octocat", 4*time.Hour)
+	p.f.Exec(t, `INSERT INTO pr_hub_hidden_repo (workspace_id, repo_owner, repo_name, hidden_by) VALUES ($1, 'acme', 'hidden', $2)`, p.ws, testUserID)
+
+	runtime := p.f.Runtime(t, "hub runtime")
+	p.f.Agent(t, "Atlas", runtime)
+
+	issue := p.f.Issue(t, "Wire up the endpoint", testutil.Cols{"status": "in_progress"})
+	var issueNumber int
+	p.f.QueryRow(t, `SELECT number FROM issue WHERE id = $1`, issue).Scan(&issueNumber)
+	var ghPR string
+	p.f.QueryRow(t, `INSERT INTO github_pull_request
+		(workspace_id, installation_id, repo_owner, repo_name, pr_number, title, state, html_url, pr_created_at, pr_updated_at)
+		VALUES ($1, 1, 'acme', 'api', 2, 'PR acme/api#2', 'draft', 'https://github.com/acme/api/pull/2', now(), now())
+		RETURNING id`, p.ws).Scan(&ghPR)
+	p.f.Exec(t, `INSERT INTO issue_pull_request (issue_id, pull_request_id) VALUES ($1, $2)`, issue, ghPR)
+
+	resp := p.list(t, "")
+
+	var got []string
+	byKey := map[string]PRHubPullItem{}
+	for _, it := range resp.Items {
+		key := fmt.Sprintf("%s#%d", it.Repo, it.Number)
+		got = append(got, key)
+		byKey[key] = it
+	}
+	// Open and draft rows of visible repos only, most recently updated first.
+	want := []string{"acme/api#2", "acme/web#4", "acme/api#1", "other/lib#6"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("items = %v, want %v", got, want)
+	}
+
+	draft := byKey["acme/api#2"]
+	if !draft.Draft || draft.State != "draft" {
+		t.Fatalf("draft row: draft=%v state=%q", draft.Draft, draft.State)
+	}
+	if len(draft.LinkedIssues) != 1 {
+		t.Fatalf("linked_issues = %v, want one", draft.LinkedIssues)
+	}
+	if li := draft.LinkedIssues[0]; li.ID != issue || li.Identifier != fmt.Sprintf("ACM-%d", issueNumber) ||
+		li.Title != "Wire up the endpoint" || li.Status != "in_progress" {
+		t.Fatalf("linked issue = %+v", li)
+	}
+	if draft.AgentName == nil || *draft.AgentName != "Atlas" {
+		t.Fatalf("agent_name = %v, want Atlas", draft.AgentName)
+	}
+	if byKey["acme/api#1"].AgentName != nil {
+		t.Fatalf("human branch has agent_name %q", *byKey["acme/api#1"].AgentName)
+	}
+	if !byKey["acme/api#1"].RepoInWorkspace || !byKey["acme/web#4"].RepoInWorkspace {
+		t.Fatal("registered repos (https .git and ssh forms) must report repo_in_workspace")
+	}
+	if byKey["other/lib#6"].RepoInWorkspace {
+		t.Fatal("unregistered repo reported repo_in_workspace")
+	}
+	plain := byKey["acme/api#1"]
+	if len(plain.LinkedIssues) != 0 || string(plain.Reviews) != "[]" || string(plain.ReviewRequests) != "[]" {
+		t.Fatalf("empty collections must be [] not null: %+v", plain)
+	}
+	if resp.SyncedAt == nil {
+		t.Fatal("synced_at is null with rows present")
+	}
+	if resp.StaleRepos == nil || len(resp.StaleRepos) != 0 {
+		t.Fatalf("stale_repos = %v, want empty", resp.StaleRepos)
+	}
+}
+
+func TestListPullRequestsEmptyWorkspaceSerializesArraysAndNulls(t *testing.T) {
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	req := newRequest(http.MethodGet, "/api/pull-requests", nil)
+	req.Header.Set("X-Workspace-ID", p.ws)
+	rec := httptest.NewRecorder()
+	testHandler.ListPullRequests(rec, req)
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(rec.Body).Decode(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if string(raw["items"]) != "[]" || string(raw["stale_repos"]) != "[]" || string(raw["synced_at"]) != "null" || string(raw["pending"]) != "false" {
+		t.Fatalf("empty body = %s", rec.Body.String())
+	}
+}
+
+func TestListPullRequestsViewerLoginNullWithoutGitHub(t *testing.T) {
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	noGitHub := p.f.User(t, "No GitHub", "no-github-"+uuid.NewString()[:8]+"@example.test")
+	withGitHub := p.f.User(t, "With GitHub", "with-github-"+uuid.NewString()[:8]+"@example.test", testutil.Cols{"github_login": "octocat"})
+
+	if got := p.list(t, noGitHub).ViewerLogin; got != nil {
+		t.Fatalf("viewer_login = %q, want null", *got)
+	}
+	if got := p.list(t, withGitHub).ViewerLogin; got == nil || *got != "octocat" {
+		t.Fatalf("viewer_login = %v, want octocat", got)
+	}
+}
+
+func TestListPullRequestsReportsStaleRepos(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := prhub.NewManager(prhub.NewClient("1", key, "http://127.0.0.1:0", nil), testHandler.Queries, nil)
+	p := newPRHubFixture(t, manager)
+	manager.SetStaleForTesting(p.wsUUID, []prhub.RepoRef{{Owner: "acme", Name: "web"}, {Owner: "acme", Name: "api"}})
+	t.Cleanup(func() { manager.SetStaleForTesting(p.wsUUID, nil) })
+
+	got := p.list(t, "").StaleRepos
+	if want := []string{"acme/api", "acme/web"}; !slices.Equal(got, want) {
+		t.Fatalf("stale_repos = %v, want %v", got, want)
+	}
+}
+
+func TestListPullRequestsBotModeLabelsUnmatchedAppPRs(t *testing.T) {
+	t.Setenv("GITHUB_APP_SLUG", "acme-hub")
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	p.f.Exec(t, `UPDATE workspace SET settings = '{"agent_git_identity_mode":"bot"}'::jsonb WHERE id = $1`, p.ws)
+	p.seedPR(t, "acme/api", 1, "open", "feature/by-bot", "acme-hub[bot]", time.Hour)
+	p.seedPR(t, "acme/api", 2, "open", "feature/by-human", "octocat", 2*time.Hour)
+
+	items := p.list(t, "").Items
+	if items[0].AgentName == nil || *items[0].AgentName != "" {
+		t.Fatalf("bot-authored PR agent_name = %v, want empty string", items[0].AgentName)
+	}
+	if items[1].AgentName != nil {
+		t.Fatalf("human PR agent_name = %q, want null", *items[1].AgentName)
 	}
 }

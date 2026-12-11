@@ -196,3 +196,22 @@ ORDER BY created_at, id;
 SELECT max(synced_at)::timestamptz AS newest_synced_at
 FROM pr_hub_pull_request
 WHERE workspace_id = $1;
+
+-- =====================
+-- PR hub: linked issues
+-- =====================
+
+-- name: ListPRHubLinkedIssues :many
+-- Issues linked to pull requests through the upstream GitHub link tables, keyed
+-- by the pull request's repo and number. Issues in private projects the caller
+-- cannot see are left out, as in ListIssuePullRequestSummaries.
+SELECT
+    pr.repo_owner, pr.repo_name, pr.pr_number,
+    i.id AS issue_id, i.number AS issue_number, i.title AS issue_title, i.status AS issue_status
+FROM github_pull_request pr
+JOIN issue_pull_request ipr ON ipr.pull_request_id = pr.id
+JOIN issue i ON i.id = ipr.issue_id
+WHERE pr.workspace_id = sqlc.arg('workspace_id')
+  AND i.workspace_id = sqlc.arg('workspace_id')
+  AND (sqlc.narg('hidden_project_ids')::uuid[] IS NULL OR NOT (COALESCE(i.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.narg('hidden_project_ids')::uuid[])))
+ORDER BY i.number;

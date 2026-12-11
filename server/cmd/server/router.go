@@ -2414,6 +2414,12 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			// Assignee frequency
 			r.Get("/api/assignee-frequency", h.GetAssigneeFrequency)
 
+			// PR hub (flagged; 404 while pr_hub is off). Guests are blocked
+			// by the workspace middleware as these paths are not allowlisted.
+			r.With(h.RequirePRHub).Route("/api/pull-requests", func(r chi.Router) {
+				r.Get("/", h.ListPullRequests)
+			})
+
 			// External Multica MCP call logs (member's own invocations in this workspace, MUL-10961).
 			r.With(handler.RequireHumanActor).Get("/api/mcp/logs", h.ListMCPCallLogs)
 

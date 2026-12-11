@@ -271,6 +271,69 @@ func (q *Queries) ListPRHubInstallations(ctx context.Context) ([]int64, error) {
 	return items, nil
 }
 
+const listPRHubLinkedIssues = `-- name: ListPRHubLinkedIssues :many
+
+SELECT
+    pr.repo_owner, pr.repo_name, pr.pr_number,
+    i.id AS issue_id, i.number AS issue_number, i.title AS issue_title, i.status AS issue_status
+FROM github_pull_request pr
+JOIN issue_pull_request ipr ON ipr.pull_request_id = pr.id
+JOIN issue i ON i.id = ipr.issue_id
+WHERE pr.workspace_id = $1
+  AND i.workspace_id = $1
+  AND ($2::uuid[] IS NULL OR NOT (COALESCE(i.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($2::uuid[])))
+ORDER BY i.number
+`
+
+type ListPRHubLinkedIssuesParams struct {
+	WorkspaceID      pgtype.UUID   `json:"workspace_id"`
+	HiddenProjectIds []pgtype.UUID `json:"hidden_project_ids"`
+}
+
+type ListPRHubLinkedIssuesRow struct {
+	RepoOwner   string      `json:"repo_owner"`
+	RepoName    string      `json:"repo_name"`
+	PrNumber    int32       `json:"pr_number"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+	IssueNumber int32       `json:"issue_number"`
+	IssueTitle  string      `json:"issue_title"`
+	IssueStatus string      `json:"issue_status"`
+}
+
+// =====================
+// PR hub: linked issues
+// =====================
+// Issues linked to pull requests through the upstream GitHub link tables, keyed
+// by the pull request's repo and number. Issues in private projects the caller
+// cannot see are left out, as in ListIssuePullRequestSummaries.
+func (q *Queries) ListPRHubLinkedIssues(ctx context.Context, arg ListPRHubLinkedIssuesParams) ([]ListPRHubLinkedIssuesRow, error) {
+	rows, err := q.db.Query(ctx, listPRHubLinkedIssues, arg.WorkspaceID, arg.HiddenProjectIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPRHubLinkedIssuesRow{}
+	for rows.Next() {
+		var i ListPRHubLinkedIssuesRow
+		if err := rows.Scan(
+			&i.RepoOwner,
+			&i.RepoName,
+			&i.PrNumber,
+			&i.IssueID,
+			&i.IssueNumber,
+			&i.IssueTitle,
+			&i.IssueStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPRHubOpenNumbersForRepo = `-- name: ListPRHubOpenNumbersForRepo :many
 SELECT number FROM pr_hub_pull_request
 WHERE workspace_id = $1
