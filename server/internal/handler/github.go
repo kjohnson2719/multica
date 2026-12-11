@@ -544,6 +544,16 @@ func (h *Handler) GitHubSetupCallback(w http.ResponseWriter, r *http.Request) {
 	// Repository-selection updates may carry no OAuth code. Reuse only a
 	// binding this workspace already has, without recreating or changing it.
 	if !existing {
+		// An installation already on the account comes back from GitHub as an
+		// update, which carries no OAuth code. Send the user through GitHub's
+		// authorization once to get one; reauth marks the return so a declined
+		// authorization ends in an error instead of a loop.
+		if strings.TrimSpace(q.Get("code")) == "" && q.Get("reauth") == "" {
+			if authURL, ok := h.githubSetupReauthorizeURL(state, installationID); ok {
+				http.Redirect(w, r, authURL, http.StatusFound)
+				return
+			}
+		}
 		if err := verifyGitHubInstallationOwnership(r.Context(), q.Get("code"), installationID); err != nil {
 			slog.Warn("github: refused unverified installation bind", "err", err,
 				"workspace_id", workspaceID, "installation_id", installationID)
@@ -596,6 +606,25 @@ func (h *Handler) GitHubSetupCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, settingsURL+"&github_connected=1&github_installation="+url.QueryEscape(uuidToString(inst.ID)), http.StatusFound)
+}
+
+// githubSetupReauthorizeURL is GitHub's user-authorization URL that returns to
+// the setup callback for installationID with the same state. False when the
+// API's public URL or the App's client ID is not configured.
+func (h *Handler) githubSetupReauthorizeURL(state string, installationID int64) (string, bool) {
+	clientID := githubAppClientID()
+	base := strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/")
+	if clientID == "" || base == "" {
+		return "", false
+	}
+	redirect := fmt.Sprintf("%s/api/github/setup?installation_id=%d&reauth=1", base, installationID)
+	return fmt.Sprintf(
+		"%s/login/oauth/authorize?client_id=%s&state=%s&redirect_uri=%s",
+		strings.TrimRight(githubOAuthBase, "/"),
+		url.QueryEscape(clientID),
+		url.QueryEscape(state),
+		url.QueryEscape(redirect),
+	), true
 }
 
 func (h *Handler) consumePendingGitHubInstallation(ctx context.Context, inst db.GithubInstallation) (db.GithubInstallation, error) {
