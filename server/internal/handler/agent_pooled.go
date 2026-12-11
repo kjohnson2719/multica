@@ -175,6 +175,18 @@ func (h *Handler) attachPoolPresence(ctx context.Context, resp *AgentResponse, a
 	return nil
 }
 
+// attachPoolPresenceLogged is attachPoolPresence for the requesting user on a
+// mutation response, where a failed count must not fail the committed write:
+// it is logged and the fields stay zero. Every handler that returns an
+// AgentResponse to a user uses it (or attachPoolPresence / the batched
+// applyPoolPresence); broadcasts never carry it (see broadcastAgentResponse).
+func (h *Handler) attachPoolPresenceLogged(r *http.Request, resp *AgentResponse, a db.Agent) {
+	if err := h.attachPoolPresence(r.Context(), resp, a, requestUserID(r)); err != nil {
+		slog.Warn("agent response: load pool machines failed",
+			append(logger.RequestAttrs(r), "error", err, "agent_id", uuidToString(a.ID))...)
+	}
+}
+
 // TaskPlacementResponse is the public view of agent_task_queue.placement:
 // which placement rule chose the run's machine and, when the rebalancer moved
 // it, from which runtime and why. The pool originator stays server-side.

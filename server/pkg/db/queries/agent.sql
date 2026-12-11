@@ -766,15 +766,23 @@ RETURNING *;
 --
 -- Same fence-verdict shape as ReassignTasksToRuntime: FenceOk = false must
 -- abort the rebind rather than commit a binding with stranded rows.
+--
+-- clear_placement is set when a pooled agent becomes bound: its pending rows
+-- drop their pool placement (a bound agent's runs have none), including rows
+-- already on the new runtime. A bound -> bound rebind passes false.
 WITH fence AS MATERIALIZED (
     SELECT lock_task_owner_rows(@agent_id, NULL, @new_runtime_id) AS ok
 ),
 reassigned AS (
     UPDATE agent_task_queue
-    SET runtime_id = @new_runtime_id
+    SET runtime_id = @new_runtime_id,
+        placement = CASE WHEN sqlc.arg(clear_placement)::boolean THEN NULL ELSE placement END
     WHERE agent_id = @agent_id
       AND status IN ('queued', 'deferred')
-      AND runtime_id IS DISTINCT FROM @new_runtime_id
+      AND (
+          runtime_id IS DISTINCT FROM @new_runtime_id
+          OR (sqlc.arg(clear_placement)::boolean AND placement IS NOT NULL)
+      )
       AND (SELECT ok FROM fence)
     RETURNING id
 )

@@ -52,8 +52,10 @@ func assertAction(t *testing.T, c RebalanceCandidate, wantMove bool, wantReason 
 	if move != wantMove || reason != wantReason {
 		t.Fatalf("rebalanceAction = (%v, %q), want (%v, %q)", move, reason, wantMove, wantReason)
 	}
-	if move && !exclude {
-		t.Fatalf("a %q move must exclude the current daemon", reason)
+	// An ineligible move may land on another runtime of the same machine;
+	// every other move leaves the machine.
+	if wantExclude := move && reason != rebalanceReasonIneligible; exclude != wantExclude {
+		t.Fatalf("a %q move excludes the current daemon = %v, want %v", reason, exclude, wantExclude)
 	}
 }
 
@@ -372,6 +374,7 @@ func (p *placementFixture) staleMove(t *testing.T, taskID, agentID, runtimeID, d
 		IssueID:          issueID,
 		Exclude:          true,
 		ExcludeDaemonIDs: []string{fmt.Sprintf("%s-%d", daemon, p.suffix)},
+		FreshSession:     true,
 		Reason:           "busy",
 	}
 }
@@ -560,4 +563,39 @@ func TestRebalanceSkipsIneligibleTaskWithNowhereToGo(t *testing.T) {
 			t.Fatal("an ineligible task with no eligible machine elsewhere must not take a candidate slot")
 		}
 	}
+}
+
+// soloMachineToolChange is a one-machine pool with a claude and a codex
+// runtime, and a pooled agent switched from claude to codex with a run still
+// queued on the claude runtime.
+func soloMachineToolChange(t *testing.T, p *placementFixture) (claude, codex, taskID string) {
+	t.Helper()
+	claude = p.poolRuntime(t, "solo claude", "solo")
+	codex = p.poolRuntime(t, "solo codex", "solo", testutil.Cols{"provider": "codex"})
+	agentID := p.pooledAgent(t, "solo tool change agent")
+	taskID = p.pooledTask(t, agentID, claude, "", placementJSON(PlacementTeam, time.Now(), ""))
+	p.fx.Exec(t, `UPDATE agent SET pool_provider = 'codex' WHERE id = $1`, agentID)
+	return claude, codex, taskID
+}
+
+func TestRebalanceIneligibleMovesWithinSameMachine(t *testing.T) {
+	p := newPlacementFixture(t)
+	claude, codex, taskID := soloMachineToolChange(t, p)
+	if got := p.rebalance(t); got != 1 {
+		t.Fatalf("moved %d tasks, want 1", got)
+	}
+	assertMoved(t, p.taskPlacement(t, taskID), codex, claude, rebalanceReasonIneligible)
+}
+
+func TestRelocateIneligibleMovesWithinSameMachine(t *testing.T) {
+	p := newPlacementFixture(t)
+	claude, codex, taskID := soloMachineToolChange(t, p)
+	moved, err := p.svc.RelocateIneligiblePooledQueuedTasks(context.Background(), []pgtype.UUID{util.MustParseUUID(claude)}, PoolMoveReasonToolChanged)
+	if err != nil {
+		t.Fatalf("RelocateIneligiblePooledQueuedTasks: %v", err)
+	}
+	if moved != 1 {
+		t.Fatalf("moved %d tasks, want 1", moved)
+	}
+	assertMoved(t, p.taskPlacement(t, taskID), codex, claude, PoolMoveReasonToolChanged)
 }

@@ -324,7 +324,7 @@ flagged AS (
                 SELECT 1 FROM agent_runtime o
                 WHERE o.workspace_id = s.workspace_id
                   AND o.pool_role <> 'none'
-                  AND o.daemon_id IS DISTINCT FROM s.daemon_id
+                  AND o.id <> s.runtime_id
                   AND pool_runtime_eligible(s.agent_id, o.id, s.pool_originator)
             )
             ELSE false
@@ -426,8 +426,8 @@ type ListPooledQueuedTasksForRebalanceRow struct {
 //
 // The WHERE clause is a coarse prefilter that mirrors rebalanceAction (Go is
 // authoritative), so the row limit is spent on tasks that can actually move:
-//   - ineligible on its runtime, with some eligible runtime (any status: an
-//     ineligible task may be parked) on another machine;
+//   - ineligible on its runtime, with some other eligible runtime (any
+//     status: an ineligible task may be parked), on any machine;
 //   - offline past the grace for its rule, with some eligible runtime online
 //     on another machine (otherwise re-placement could only park it again);
 //   - a team placement that waited past busy_before on a full machine while

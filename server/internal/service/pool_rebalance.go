@@ -57,11 +57,14 @@ type RebalanceCandidate struct {
 // a team placement that waited 60 seconds on a full machine moves when another
 // team machine has a free slot. Home-runtime and personal placements never
 // move for busyness. A parked task's runtime is offline, so the offline rule
-// also unparks it once something is online. Every move excludes the current
-// machine.
+// also unparks it once something is online. Offline and busy moves exclude
+// the current machine. An ineligible move does not: placement only offers
+// eligible runtimes, so the current one is already out, and another runtime
+// on the same machine (e.g. its other tool after the agent's tool changed) is
+// a valid target.
 func rebalanceAction(c RebalanceCandidate, now time.Time) (move bool, reason string, excludeCurrentDaemon bool) {
 	if !c.StillEligible {
-		return true, rebalanceReasonIneligible, true
+		return true, rebalanceReasonIneligible, false
 	}
 	if !c.RuntimeOnline {
 		offline := now.Sub(c.RuntimeLastSeen)
@@ -109,10 +112,13 @@ type pooledMove struct {
 	// (placementPoolOriginator): it decides which personal machines the new
 	// placement may use and is carried over to it. Invalid means team only.
 	PoolOriginator pgtype.UUID
-	// Exclude re-places with a fresh session away from ExcludeDaemonIDs.
+	// Exclude re-places away from ExcludeDaemonIDs.
 	Exclude          bool
 	ExcludeDaemonIDs []string
-	Reason           string
+	// FreshSession places without the home-runtime preference. Every move
+	// lands on a different runtime, so the run starts a fresh session there.
+	FreshSession bool
+	Reason       string
 	// AllowPark lets the move land on an offline machine. Without it a move
 	// that could only park the task again leaves it where it is.
 	AllowPark bool
@@ -177,7 +183,7 @@ func (s *TaskService) movePooledQueuedTask(ctx context.Context, m pooledMove, no
 			ChatSessionID:    m.ChatSessionID,
 			DocID:            m.DocID,
 			OriginatorUserID: poolOriginator,
-			FreshSession:     m.Exclude,
+			FreshSession:     m.FreshSession,
 			RequireFreeSlot:  m.RequireFreeSlot,
 		}
 		if m.Exclude {
@@ -319,6 +325,7 @@ func (s *TaskService) rebalancePooledQueue(ctx context.Context, now time.Time, l
 			DocID:          r.DocID,
 			PoolOriginator: placementPoolOriginator(r.Placement),
 			Exclude:        exclude,
+			FreshSession:   true,
 			Reason:         reason,
 			// Re-parking only helps a task whose current runtime can never run it.
 			AllowPark: reason == rebalanceReasonIneligible,
@@ -363,8 +370,10 @@ func (s *TaskService) RelocatePooledQueuedTasks(ctx context.Context, runtimeIDs 
 // RelocateIneligiblePooledQueuedTasks is RelocatePooledQueuedTasks limited to
 // the queued pooled tasks their runtime can no longer run, judged by
 // pool_runtime_eligible against each task's own pool originator. It is the
-// pool-role narrowing path: a machine that goes team -> personal still accepts
-// its owner's own runs, and those must stay where they are.
+// pool-role narrowing and tool-change path: a machine that goes team ->
+// personal still accepts its owner's own runs, and those must stay where they
+// are. It does not exclude any machine: placement only offers eligible
+// runtimes, so a task may move to another runtime on its current machine.
 func (s *TaskService) RelocateIneligiblePooledQueuedTasks(ctx context.Context, runtimeIDs []pgtype.UUID, reason string) (moved int, err error) {
 	return s.relocatePooledQueuedTasks(ctx, runtimeIDs, reason, true)
 }
@@ -376,9 +385,12 @@ func (s *TaskService) relocatePooledQueuedTasks(ctx context.Context, runtimeIDs 
 	if len(runtimeIDs) == 0 {
 		return 0, nil
 	}
-	daemonIDs, err := s.Queries.ListRuntimeDaemonIDs(ctx, runtimeIDs)
-	if err != nil {
-		return 0, fmt.Errorf("list relocated machines: %w", err)
+	var daemonIDs []string
+	if !onlyIneligible {
+		daemonIDs, err = s.Queries.ListRuntimeDaemonIDs(ctx, runtimeIDs)
+		if err != nil {
+			return 0, fmt.Errorf("list relocated machines: %w", err)
+		}
 	}
 	rows, err := s.Queries.ListPooledQueuedTasksOnRuntimes(ctx, db.ListPooledQueuedTasksOnRuntimesParams{
 		RuntimeIds:     runtimeIDs,
@@ -402,8 +414,9 @@ func (s *TaskService) relocatePooledQueuedTasks(ctx context.Context, runtimeIDs 
 			ChatSessionID:    r.ChatSessionID,
 			DocID:            r.DocID,
 			PoolOriginator:   placementPoolOriginator(r.Placement),
-			Exclude:          true,
+			Exclude:          !onlyIneligible,
 			ExcludeDaemonIDs: daemonIDs,
+			FreshSession:     true,
 			Reason:           reason,
 			// The runtime is leaving: parking elsewhere beats staying.
 			AllowPark: true,

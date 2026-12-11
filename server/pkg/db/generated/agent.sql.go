@@ -9002,10 +9002,14 @@ WITH fence AS MATERIALIZED (
 ),
 reassigned AS (
     UPDATE agent_task_queue
-    SET runtime_id = $2
+    SET runtime_id = $2,
+        placement = CASE WHEN $3::boolean THEN NULL ELSE placement END
     WHERE agent_id = $1
       AND status IN ('queued', 'deferred')
-      AND runtime_id IS DISTINCT FROM $2
+      AND (
+          runtime_id IS DISTINCT FROM $2
+          OR ($3::boolean AND placement IS NOT NULL)
+      )
       AND (SELECT ok FROM fence)
     RETURNING id
 )
@@ -9015,8 +9019,9 @@ SELECT
 `
 
 type ReassignPendingAgentTasksToRuntimeParams struct {
-	AgentID      pgtype.UUID `json:"agent_id"`
-	NewRuntimeID pgtype.UUID `json:"new_runtime_id"`
+	AgentID        pgtype.UUID `json:"agent_id"`
+	NewRuntimeID   pgtype.UUID `json:"new_runtime_id"`
+	ClearPlacement bool        `json:"clear_placement"`
 }
 
 type ReassignPendingAgentTasksToRuntimeRow struct {
@@ -9033,8 +9038,12 @@ type ReassignPendingAgentTasksToRuntimeRow struct {
 //
 // Same fence-verdict shape as ReassignTasksToRuntime: FenceOk = false must
 // abort the rebind rather than commit a binding with stranded rows.
+//
+// clear_placement is set when a pooled agent becomes bound: its pending rows
+// drop their pool placement (a bound agent's runs have none), including rows
+// already on the new runtime. A bound -> bound rebind passes false.
 func (q *Queries) ReassignPendingAgentTasksToRuntime(ctx context.Context, arg ReassignPendingAgentTasksToRuntimeParams) (ReassignPendingAgentTasksToRuntimeRow, error) {
-	row := q.db.QueryRow(ctx, reassignPendingAgentTasksToRuntime, arg.AgentID, arg.NewRuntimeID)
+	row := q.db.QueryRow(ctx, reassignPendingAgentTasksToRuntime, arg.AgentID, arg.NewRuntimeID, arg.ClearPlacement)
 	var i ReassignPendingAgentTasksToRuntimeRow
 	err := row.Scan(&i.FenceOk, &i.ReassignedTasks)
 	return i, err

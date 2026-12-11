@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/featureflags"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
 // pooledTestProvider returns a provider name no other test uses, so the
@@ -21,10 +25,16 @@ func pooledTestProvider() string {
 // poolMachine inserts one local runtime on its own machine.
 func poolMachine(t *testing.T, name, provider, role, ownerID, status string) string {
 	t.Helper()
+	return poolMachineOn(t, "pool-agent-"+uuid.NewString(), name, provider, role, ownerID, status)
+}
+
+// poolMachineOn inserts one local runtime on the given machine (daemon).
+func poolMachineOn(t *testing.T, daemonID, name, provider, role, ownerID, status string) string {
+	t.Helper()
 	return dbfx.Runtime(t, name, testutil.Cols{
 		"runtime_mode": "local",
 		"provider":     provider,
-		"daemon_id":    "pool-agent-" + uuid.NewString(),
+		"daemon_id":    daemonID,
 		"pool_role":    role,
 		"owner_id":     ownerID,
 		"status":       status,
@@ -218,10 +228,40 @@ func TestUpdatePooledToolRelocatesIneligibleQueued(t *testing.T) {
 	if got := taskRuntimes(t, queuedID)[queuedID]; got != newRuntime {
 		t.Fatalf("queued task runtime = %s, want moved to %s", got, newRuntime)
 	}
+	if reason := taskMoveReason(t, queuedID); reason != service.PoolMoveReasonToolChanged {
+		t.Fatalf("move_reason = %q, want %q", reason, service.PoolMoveReasonToolChanged)
+	}
+}
+
+func taskMoveReason(t *testing.T, taskID string) string {
+	t.Helper()
 	var reason string
-	dbfx.QueryRow(t, `SELECT COALESCE(placement->>'move_reason', '') FROM agent_task_queue WHERE id = $1`, queuedID).Scan(&reason)
-	if reason == "" {
-		t.Fatal("moved task records no move_reason")
+	dbfx.QueryRow(t, `SELECT COALESCE(placement->>'move_reason', '') FROM agent_task_queue WHERE id = $1`, taskID).Scan(&reason)
+	return reason
+}
+
+// A one-machine pool: the run moves to the same machine's runtime for the new
+// tool instead of being stranded on the old one.
+func TestUpdatePooledToolRelocatesWithinSameMachine(t *testing.T) {
+	requireHandlerDB(t)
+	oldTool, newTool := pooledTestProvider(), pooledTestProvider()
+	daemonID := "pool-agent-solo-" + uuid.NewString()
+	oldRuntime := poolMachineOn(t, daemonID, "Pooled solo old", oldTool, "team", testUserID, "online")
+	newRuntime := poolMachineOn(t, daemonID, "Pooled solo new", newTool, "team", testUserID, "online")
+	agentID := dbfx.Agent(t, "Pooled solo tool change "+uuid.NewString(), "", testutil.Cols{
+		"runtime_mode": "local", "placement_mode": "pooled", "pool_provider": oldTool,
+	})
+	queuedID := dbfx.Task(t, agentID, testutil.Cols{
+		"runtime_id": oldRuntime, "issue_id": dbfx.Issue(t, "pooled solo tool change"),
+		"placement": testutil.Raw(`'{"rule":"team"}'::jsonb`),
+	})
+
+	patchAgent(t, agentID, map[string]any{"pool_provider": newTool}).Want(http.StatusOK)
+	if got := taskRuntimes(t, queuedID)[queuedID]; got != newRuntime {
+		t.Fatalf("queued task runtime = %s, want moved to %s on the same machine", got, newRuntime)
+	}
+	if reason := taskMoveReason(t, queuedID); reason != service.PoolMoveReasonToolChanged {
+		t.Fatalf("move_reason = %q, want %q", reason, service.PoolMoveReasonToolChanged)
 	}
 }
 
@@ -232,7 +272,10 @@ func TestUpdatePooledToBoundRequiresRuntime(t *testing.T) {
 	agentID := dbfx.Agent(t, "Pooled to bound "+uuid.NewString(), "", testutil.Cols{
 		"runtime_mode": "local", "placement_mode": "pooled", "pool_provider": tool,
 	})
-	queuedID := dbfx.Task(t, agentID, testutil.Cols{"runtime_id": poolRuntime, "issue_id": dbfx.Issue(t, "pooled to bound")})
+	queuedID := dbfx.Task(t, agentID, testutil.Cols{
+		"runtime_id": poolRuntime, "issue_id": dbfx.Issue(t, "pooled to bound"),
+		"placement": testutil.Raw(`'{"rule":"team","pool_originator":"` + testUserID + `"}'::jsonb`),
+	})
 
 	patchAgent(t, agentID, map[string]any{"placement_mode": "bound"}).Want(http.StatusBadRequest)
 	if got := readAgentPlacement(t, agentID); got.mode != "pooled" {
@@ -251,6 +294,31 @@ func TestUpdatePooledToBoundRequiresRuntime(t *testing.T) {
 	if got := taskRuntimes(t, queuedID)[queuedID]; got != target {
 		t.Fatalf("queued task runtime = %s, want reassigned to %s", got, target)
 	}
+	// A bound agent's runs have no pool placement.
+	if placement := taskPlacementRaw(t, queuedID); placement != "" {
+		t.Fatalf("reassigned task placement = %s, want NULL", placement)
+	}
+
+	// A bound -> bound rebind leaves placement alone.
+	marked := dbfx.Task(t, agentID, testutil.Cols{
+		"runtime_id": target, "issue_id": dbfx.Issue(t, "bound rebind keeps placement"),
+		"placement": testutil.Raw(`'{"rule":"team"}'::jsonb`),
+	})
+	next := poolMachine(t, "Pooled to bound next", "claude", "none", testUserID, "online")
+	patchAgent(t, agentID, map[string]any{"runtime_id": next}).Want(http.StatusOK)
+	if got := taskRuntimes(t, marked)[marked]; got != next {
+		t.Fatalf("rebound task runtime = %s, want %s", got, next)
+	}
+	if placement := taskPlacementRaw(t, marked); placement == "" {
+		t.Fatal("bound -> bound rebind cleared a task's placement")
+	}
+}
+
+func taskPlacementRaw(t *testing.T, taskID string) string {
+	t.Helper()
+	var raw string
+	dbfx.QueryRow(t, `SELECT COALESCE(placement::text, '') FROM agent_task_queue WHERE id = $1`, taskID).Scan(&raw)
+	return raw
 }
 
 func TestPooledAgentResponseFields(t *testing.T) {
@@ -415,4 +483,98 @@ func TestPooledClaimPayloadIgnoresRuntimeSkills(t *testing.T) {
 	if wire["ignore_runtime_local_skills"] != true {
 		t.Fatalf("claim wire = %s, want ignore_runtime_local_skills=true", payload)
 	}
+}
+
+// captureAgentBroadcasts records every agent event payload for agentID.
+func captureAgentBroadcasts(t *testing.T, agentID string) func() []AgentResponse {
+	t.Helper()
+	var mu sync.Mutex
+	var got []AgentResponse
+	for _, typ := range []string{protocol.EventAgentStatus, protocol.EventAgentArchived, protocol.EventAgentRestored} {
+		testHandler.Bus.Subscribe(typ, func(e events.Event) {
+			payload, ok := e.Payload.(map[string]any)
+			if !ok {
+				return
+			}
+			if a, ok := payload["agent"].(AgentResponse); ok && a.ID == agentID {
+				mu.Lock()
+				got = append(got, a)
+				mu.Unlock()
+			}
+		})
+	}
+	return func() []AgentResponse {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]AgentResponse(nil), got...)
+	}
+}
+
+// pooledAgentWithOneMachine is a pooled agent with one online team machine.
+func pooledAgentWithOneMachine(t *testing.T, name string) string {
+	t.Helper()
+	tool := pooledTestProvider()
+	poolMachine(t, name+" team", tool, "team", testUserID, "online")
+	return dbfx.Agent(t, name+" "+uuid.NewString(), "", testutil.Cols{
+		"runtime_mode": "local", "placement_mode": "pooled", "pool_provider": tool,
+	})
+}
+
+func assertNoViewerPresence(t *testing.T, broadcasts []AgentResponse) {
+	t.Helper()
+	if len(broadcasts) == 0 {
+		t.Fatal("no agent broadcast captured")
+	}
+	for _, b := range broadcasts {
+		if b.PoolMachinesOnline != 0 || b.RuntimeAvailability != "" {
+			t.Fatalf("broadcast carries per-viewer presence: machines=%d availability=%q", b.PoolMachinesOnline, b.RuntimeAvailability)
+		}
+	}
+}
+
+func TestPooledAgentBroadcastOmitsViewerPresence(t *testing.T) {
+	requireHandlerDB(t)
+	agentID := pooledAgentWithOneMachine(t, "Pooled broadcast")
+	broadcasts := captureAgentBroadcasts(t, agentID)
+
+	var resp AgentResponse
+	patchAgent(t, agentID, map[string]any{"description": "renamed"}).Want(http.StatusOK).JSON(&resp)
+	if resp.PoolMachinesOnline != 1 || resp.RuntimeAvailability != "online" {
+		t.Fatalf("update response machines=%d availability=%q, want 1/online", resp.PoolMachinesOnline, resp.RuntimeAvailability)
+	}
+	assertNoViewerPresence(t, broadcasts())
+}
+
+func TestPooledArchiveRestoreCarryPresence(t *testing.T) {
+	requireHandlerDB(t)
+	agentID := pooledAgentWithOneMachine(t, "Pooled archive")
+	broadcasts := captureAgentBroadcasts(t, agentID)
+
+	var archived AgentResponse
+	req := withURLParam(newRequest(http.MethodPost, "/api/agents/"+agentID+"/archive", nil), "id", agentID)
+	testutil.Call(t, testHandler.ArchiveAgent, req).Want(http.StatusOK).JSON(&archived)
+	// Archived presence is "archived" on the client, as in the list.
+	if archived.ArchivedAt == nil || archived.PoolMachinesOnline != 0 {
+		t.Fatalf("archive response archived_at=%v machines=%d", archived.ArchivedAt, archived.PoolMachinesOnline)
+	}
+
+	var restored AgentResponse
+	req = withURLParam(newRequest(http.MethodPost, "/api/agents/"+agentID+"/restore", nil), "id", agentID)
+	testutil.Call(t, testHandler.RestoreAgent, req).Want(http.StatusOK).JSON(&restored)
+	if restored.PoolMachinesOnline != 1 || restored.RuntimeAvailability != "online" {
+		t.Fatalf("restore response machines=%d availability=%q, want 1/online", restored.PoolMachinesOnline, restored.RuntimeAvailability)
+	}
+	assertNoViewerPresence(t, broadcasts())
+}
+
+func TestPooledEnvUpdateBroadcastOmitsViewerPresence(t *testing.T) {
+	requireHandlerDB(t)
+	agentID := pooledAgentWithOneMachine(t, "Pooled env")
+	broadcasts := captureAgentBroadcasts(t, agentID)
+
+	req := withURLParam(newRequest(http.MethodPut, "/api/agents/"+agentID+"/env", map[string]any{
+		"custom_env": map[string]string{"POOLED_ENV_TEST": "1"},
+	}), "id", agentID)
+	testutil.Call(t, testHandler.UpdateAgentEnv, req).Want(http.StatusOK)
+	assertNoViewerPresence(t, broadcasts())
 }

@@ -1466,7 +1466,7 @@ func (h *Handler) GetAgent(w http.ResponseWriter, r *http.Request) {
 	if availability, ok := runtimeAvailability[resp.RuntimeID]; ok {
 		resp.RuntimeAvailability = availability
 	}
-	if err := h.attachPoolPresence(r.Context(), &resp, agent, userID); err != nil {
+	if err := h.attachPoolPresence(r.Context(), &resp, agent, requestUserID(r)); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load agent runtime availability")
 		return
 	}
@@ -1995,9 +1995,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := h.agentToResponse(created)
-	if err := h.attachPoolPresence(r.Context(), &resp, created, ownerID); err != nil {
-		slog.Warn("create agent: load pool machines for response failed", append(logger.RequestAttrs(r), "error", err, "agent_id", uuidToString(created.ID))...)
-	}
+	h.attachPoolPresenceLogged(r, &resp, created)
 	if err := h.attachAgentSkills(r.Context(), &resp, created.ID); err != nil {
 		slog.Warn("create agent: load skills for response failed", append(logger.RequestAttrs(r), "error", err, "agent_id", uuidToString(created.ID))...)
 	}
@@ -2152,6 +2150,13 @@ func broadcastAgentResponse(resp AgentResponse) AgentResponse {
 	// db.Agent in a new handler) cannot silently leak the token to every
 	// WebSocket subscriber on the workspace, agent processes included.
 	maskGatewayToken(out.RuntimeConfig)
+	// A pooled agent's machine count and availability are per viewer (they
+	// include the viewer's own personal machines), so subscribers never get
+	// the actor's values: only list/get responses are authoritative for them.
+	if out.PlacementMode == agentPlacementPooled {
+		out.PoolMachinesOnline = 0
+		out.RuntimeAvailability = ""
+	}
 	return out
 }
 
@@ -2943,6 +2948,9 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			reassignment, err := updateQueries.ReassignPendingAgentTasksToRuntime(r.Context(), db.ReassignPendingAgentTasksToRuntimeParams{
 				AgentID:      existing.ID,
 				NewRuntimeID: runtime.ID,
+				// Pooled -> bound: the runs leave the pool, so their pool
+				// placement goes too (a bound agent's runs have none).
+				ClearPlacement: placementWrite && !targetPooled,
 			})
 			if err != nil {
 				slog.Warn("update agent: reassign pending tasks failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
@@ -3055,9 +3063,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	invocationAdmission.admitted(r.Context())
 
 	resp := h.agentToResponse(updated)
-	if err := h.attachPoolPresence(r.Context(), &resp, updated, requestUserID(r)); err != nil {
-		slog.Warn("update agent: load pool machines for response failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
-	}
+	h.attachPoolPresenceLogged(r, &resp, updated)
 	if err := h.enrichAgentResponseWithTargets(r.Context(), &resp, updated.ID); err != nil {
 		slog.Warn("update agent: load invocation targets for response failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
 		writeError(w, http.StatusInternalServerError, "failed to load agent invocation targets")
@@ -3368,6 +3374,7 @@ func (h *Handler) ArchiveAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	actorType, actorID := h.resolveActor(r, userID, wsID)
 	h.publish(protocol.EventAgentArchived, wsID, actorType, actorID, map[string]any{"agent": broadcastAgentResponse(resp)})
+	h.attachPoolPresenceLogged(r, &resp, archived)
 	h.redactAgentMutationResponse(r, archived, actorType, userID, &resp)
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -3404,6 +3411,7 @@ func (h *Handler) RestoreAgent(w http.ResponseWriter, r *http.Request) {
 	userID := requestUserID(r)
 	actorType, actorID := h.resolveActor(r, userID, wsID)
 	h.publish(protocol.EventAgentRestored, wsID, actorType, actorID, map[string]any{"agent": broadcastAgentResponse(resp)})
+	h.attachPoolPresenceLogged(r, &resp, restored)
 	h.redactAgentMutationResponse(r, restored, actorType, userID, &resp)
 	writeJSON(w, http.StatusOK, resp)
 }
