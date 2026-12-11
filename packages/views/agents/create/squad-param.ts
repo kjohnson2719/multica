@@ -13,11 +13,13 @@
  */
 export function createPathWithParams(
   path: string,
-  params: { squad?: string | null; runtime?: string | null },
+  params: { squad?: string | null; runtime?: string | null; pool?: string | null },
 ): string {
   const query = new URLSearchParams();
   if (params.squad) query.set("squad", params.squad);
   if (params.runtime) query.set("runtime", params.runtime);
+  // A pooled agent's CLI, chosen instead of a runtime in step 1.
+  if (params.pool) query.set("pool", params.pool);
   const suffix = query.toString();
   return suffix ? `${path}?${suffix}` : path;
 }

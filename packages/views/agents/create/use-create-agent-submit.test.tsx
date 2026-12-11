@@ -179,3 +179,44 @@ describe("useCreateAgentSubmit plan refusal", () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 });
+
+describe("useCreateAgentSubmit pooled agent", () => {
+  it("creates a pooled agent without a runtime", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result } = renderHook(
+      () =>
+        useCreateAgentSubmit({
+          draft: { ...EMPTY_AGENT_DRAFT, name: "Pooled" },
+          runtimeId: null,
+          pooled: { provider: "claude" },
+          squadId: null,
+        }),
+      { wrapper: wrapper(queryClient) },
+    );
+    await act(async () => {
+      await result.current.create();
+    });
+    expect(mockCreateAgent).toHaveBeenCalledTimes(1);
+    const request = mockCreateAgent.mock.calls[0]![0];
+    expect(request).toMatchObject({ name: "Pooled", placement_mode: "pooled", pool_provider: "claude" });
+    expect(request).not.toHaveProperty("runtime_id");
+    expect(mockReplace).toHaveBeenCalledWith("/acme/agents/new/done/agent-new");
+  });
+
+  it("still refuses a bound draft without a runtime", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result } = renderHook(
+      () =>
+        useCreateAgentSubmit({
+          draft: { ...EMPTY_AGENT_DRAFT, name: "Unbound" },
+          runtimeId: null,
+          squadId: null,
+        }),
+      { wrapper: wrapper(queryClient) },
+    );
+    await act(async () => {
+      await result.current.create();
+    });
+    expect(mockCreateAgent).not.toHaveBeenCalled();
+  });
+});

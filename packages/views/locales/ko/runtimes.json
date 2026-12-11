@@ -144,6 +144,15 @@
     "diagnostics_cli": "CLI",
     "diagnostics_visibility": "공개 범위",
     "concurrency_title": "동시 실행",
+    "pool_role_title": "풀 역할",
+    "pool_role_label": {
+      "none": "풀에 참여 안 함",
+      "team": "팀 서버",
+      "personal": "개인용: 내 실행만"
+    },
+    "pool_role_team_hint": "누가 시작한 풀 에이전트 실행이든 이 머신과 해당 CLI 로그인을 사용합니다.",
+    "pool_role_machine_hint": "이 머신에 있는 내 모든 런타임에 적용됩니다.",
+    "pool_role_toast_failed": "풀 역할을 업데이트하지 못했습니다",
     "concurrency_none": "제한 없음",
     "concurrency_hint": "이 런타임의 모든 에이전트가 동시에 진행할 수 있는 최대 실행 수({{min}}-{{max}}). 비워 두면 제한이 없습니다.",
     "toast_concurrency_failed": "동시 실행 제한을 업데이트하지 못했습니다",

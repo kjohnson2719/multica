@@ -10,16 +10,21 @@ import {
   Loader2,
   Lock,
   Monitor,
+  Network,
   Plus,
   SquareTerminal,
   TriangleAlert,
 } from "@multica/ui/icons";
+import { useFeatureEnabled } from "@multica/core/config";
+import { AGENT_POOLS_V1_FLAG } from "@multica/core/feature-flags";
+import { providerDisplayName } from "@multica/core/runtimes";
 import type { QoderConnection } from "@multica/core/runtimes/qoder";
 import { Button, buttonVariants } from "@multica/ui/components/ui/button";
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../../i18n";
 import { ProviderLogo } from "../../runtimes/components/provider-logo";
 import { HealthDot, useHealthLabel } from "../../runtimes/components/shared";
+import type { PoolToolOption } from "../components/pool-tools";
 import {
   filterDevice,
   harnessMatches,
@@ -190,6 +195,39 @@ function HarnessRow({
           {option.version}
         </span>
       ) : null}
+    </button>
+  );
+}
+
+function PoolToolRow({
+  tool,
+  query,
+  selected,
+  onSelect,
+}: {
+  tool: PoolToolOption;
+  query: string;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const { t } = useT("agents");
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onSelect}
+      className={cn(ROW, INTERACTIVE, "min-h-11", selected && SELECTED)}
+    >
+      <Radio checked={selected} />
+      <Tile>
+        <ProviderLogo provider={tool.provider} className="size-4" />
+      </Tile>
+      <span className={cn("min-w-0 truncate text-body", selected && "font-medium")}>
+        <Highlight text={providerDisplayName(tool.provider)} query={query} />
+      </span>
+      <span className="ml-auto shrink-0 text-caption tabular-nums text-muted-foreground">
+        {t(($) => $.pickers.pool_machines_online, { count: tool.machinesOnline })}
+      </span>
     </button>
   );
 }
@@ -519,6 +557,11 @@ export interface RuntimeChoiceListProps {
   onConnectQoder: () => void;
   onManageQoder: () => void;
   onAddRemote: () => void;
+  /** CLIs a pooled agent could use; shown while the pools flag is on. */
+  pool?: PoolToolOption[];
+  /** The pool CLI chosen, when the selection is the pool. */
+  poolProvider?: string | null;
+  onSelectPool?: (provider: string) => void;
 }
 
 /**
@@ -545,8 +588,12 @@ export function RuntimeChoiceList({
   onConnectQoder,
   onManageQoder,
   onAddRemote,
+  pool = [],
+  poolProvider = null,
+  onSelectPool,
 }: RuntimeChoiceListProps) {
   const { t } = useT("agents");
+  const poolsEnabled = useFeatureEnabled(AGENT_POOLS_V1_FLAG, false);
   const [openOverrides, setOpenOverrides] = useState<ReadonlyMap<string, boolean>>(
     () => new Map(),
   );
@@ -566,10 +613,22 @@ export function RuntimeChoiceList({
   const matchedCloud = cloud.filter((option) => harnessMatches(option, "", query));
   const soon = COMING_SOON.filter((item) => !q || item.name.toLowerCase().includes(q));
 
+  const matchedPool =
+    poolsEnabled && onSelectPool
+      ? pool.filter(
+          (tool) =>
+            !q ||
+            `${tool.provider} ${providerDisplayName(tool.provider)}`
+              .toLowerCase()
+              .includes(q),
+        )
+      : [];
+
   const showMachines = matchedDevices.length > 0 || showWebRow || !searching;
+  const showPool = matchedPool.length > 0;
   const showCloud = showQoder || matchedCloud.length > 0 || soon.length > 0;
 
-  if (!showMachines && !showCloud) {
+  if (!showMachines && !showPool && !showCloud) {
     return (
       <div className="rounded-lg border border-dashed px-4 py-6 text-center text-label text-muted-foreground">
         {t(($) => $.creation_studio.runtime_step.no_match, { query })}
@@ -675,6 +734,27 @@ export function RuntimeChoiceList({
               </button>
             </div>
           ) : null}
+        </>
+      ) : null}
+      {showPool && onSelectPool ? (
+        <>
+          <GroupHeader
+            icon={Network}
+            title={t(($) => $.creation_studio.runtime_step.pool_group)}
+            count={matchedPool.length}
+          />
+          <p className={cn(ROW, "py-2 text-caption text-muted-foreground")}>
+            {t(($) => $.creation_studio.runtime_step.pool_hint)}
+          </p>
+          {matchedPool.map((tool) => (
+            <PoolToolRow
+              key={tool.provider}
+              tool={tool}
+              query={query}
+              selected={tool.provider === poolProvider}
+              onSelect={() => onSelectPool(tool.provider)}
+            />
+          ))}
         </>
       ) : null}
       {showCloud ? (

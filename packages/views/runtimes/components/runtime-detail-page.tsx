@@ -66,6 +66,7 @@ import {
   machineUpdateRuntime,
 } from "./machine-cli-section";
 import { isQoderLocator, QoderDetailPage } from "./qoder-detail-page";
+import { machinePoolRoleRuntime, RuntimePoolRoleSection } from "./runtime-pool-role";
 import {
   HealthIcon,
   ProviderIconStack,
@@ -339,7 +340,13 @@ export function RuntimeDetailPage({
             />
           ) : undefined
         }
-        panel={<MachineProperties machine={machine} members={members} />}
+        panel={
+          <MachineProperties
+            machine={machine}
+            members={members}
+            currentUserId={currentUserId}
+          />
+        }
       >
         <div className={cn(OBJECT_PAGE_BODY, "space-y-8")}>
           <ObjectIdentity
@@ -495,9 +502,11 @@ function MachineActionsMenu({
 function MachineProperties({
   machine,
   members,
+  currentUserId,
 }: {
   machine: RuntimeMachine;
   members: MemberWithUser[];
+  currentUserId: string | undefined;
 }) {
   const { t } = useT("runtimes");
   const { t: tLayout } = useT("layout");
@@ -509,61 +518,73 @@ function MachineProperties({
     : null;
   const busy = machine.runningCount + machine.queuedCount > 0;
   const daemonShort = shortDaemonId(machine.daemonId);
+  const poolRole = machinePoolRoleRuntime(machine.runtimes, currentUserId);
 
   return (
-    <ObjectPanelSection title={tLayout(($) => $.object_page.properties)}>
-      <ObjectProperty label={t(($) => $.page.columns.status)}>
-        <HealthIcon health={machine.health} />
-        <span className="truncate">
-          {healthLabel(machine.health)}
-          {machine.lastSeenAt && machine.health !== "online"
-            ? ` · ${timeAgo(machine.lastSeenAt)}`
-            : null}
-        </span>
-      </ObjectProperty>
-      <ObjectProperty label={t(($) => $.detail.fact_owner)}>
-        {owner ? (
-          <>
-            <ActorAvatar
-              actorType="member"
-              actorId={owner.user_id}
-              size="xs"
-              enableHoverCard
-            />
-            <span className="truncate">{owner.name}</span>
-          </>
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        )}
-      </ObjectProperty>
-      <ObjectProperty label={t(($) => $.detail.fact_device)}>
-        <span className={machine.deviceSummary ? "truncate" : "text-muted-foreground"}>
-          {machine.deviceSummary ?? "—"}
-        </span>
-      </ObjectProperty>
-      <ObjectProperty label={t(($) => $.page.columns.harness)}>
-        {machine.providerNames.length > 0 ? (
-          <ProviderIconStack providers={machine.providerNames} />
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        )}
-      </ObjectProperty>
-      <ObjectProperty label={t(($) => $.page.columns.workload)}>
-        <span className={busy ? "truncate tabular-nums" : "text-muted-foreground"}>
-          {busy
-            ? t(($) => $.machine.metrics.workload_hint, {
-                running: machine.runningCount,
-                queued: machine.queuedCount,
-              })
-            : t(($) => $.machine.metrics.workload_idle)}
-        </span>
-      </ObjectProperty>
-      {daemonShort && (
-        <ObjectProperty label={t(($) => $.detail.fact_daemon_id)}>
-          <span className="truncate font-mono">{daemonShort}</span>
+    <div className="space-y-5">
+      <ObjectPanelSection title={tLayout(($) => $.object_page.properties)}>
+        <ObjectProperty label={t(($) => $.page.columns.status)}>
+          <HealthIcon health={machine.health} />
+          <span className="truncate">
+            {healthLabel(machine.health)}
+            {machine.lastSeenAt && machine.health !== "online"
+              ? ` · ${timeAgo(machine.lastSeenAt)}`
+              : null}
+          </span>
         </ObjectProperty>
-      )}
-    </ObjectPanelSection>
+        <ObjectProperty label={t(($) => $.detail.fact_owner)}>
+          {owner ? (
+            <>
+              <ActorAvatar
+                actorType="member"
+                actorId={owner.user_id}
+                size="xs"
+                enableHoverCard
+              />
+              <span className="truncate">{owner.name}</span>
+            </>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )}
+        </ObjectProperty>
+        <ObjectProperty label={t(($) => $.detail.fact_device)}>
+          <span className={machine.deviceSummary ? "truncate" : "text-muted-foreground"}>
+            {machine.deviceSummary ?? "—"}
+          </span>
+        </ObjectProperty>
+        <ObjectProperty label={t(($) => $.page.columns.harness)}>
+          {machine.providerNames.length > 0 ? (
+            <ProviderIconStack providers={machine.providerNames} />
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )}
+        </ObjectProperty>
+        <ObjectProperty label={t(($) => $.page.columns.workload)}>
+          <span className={busy ? "truncate tabular-nums" : "text-muted-foreground"}>
+            {busy
+              ? t(($) => $.machine.metrics.workload_hint, {
+                  running: machine.runningCount,
+                  queued: machine.queuedCount,
+                })
+              : t(($) => $.machine.metrics.workload_idle)}
+          </span>
+        </ObjectProperty>
+        {daemonShort && (
+          <ObjectProperty label={t(($) => $.detail.fact_daemon_id)}>
+            <span className="truncate font-mono">{daemonShort}</span>
+          </ObjectProperty>
+        )}
+      </ObjectPanelSection>
+      {/* Machine-wide: the server applies the owner's choice to every
+          runtime they have on this machine. */}
+      {poolRole ? (
+        <RuntimePoolRoleSection
+          runtime={poolRole.runtime}
+          canEdit={poolRole.canEdit}
+          machineLevel
+        />
+      ) : null}
+    </div>
   );
 }
 

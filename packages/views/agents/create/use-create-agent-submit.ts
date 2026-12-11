@@ -46,6 +46,8 @@ export function classifyAgentCreateError(
 export function useCreateAgentSubmit(options: {
   draft: AgentDraft;
   runtimeId: string | null;
+  /** Create a pooled agent with this CLI instead of binding `runtimeId`. */
+  pooled?: { provider: string } | null;
   /** Provider of `runtimeId`, so settings it cannot run are not submitted. */
   runtimeProvider?: string;
   squadId: string | null;
@@ -69,6 +71,7 @@ export function useCreateAgentSubmit(options: {
   const {
     draft,
     runtimeId,
+    pooled,
     runtimeProvider,
     squadId,
     template,
@@ -77,7 +80,8 @@ export function useCreateAgentSubmit(options: {
   } = options;
 
   const create = async () => {
-    if (!runtimeId || creating) return;
+    // A pooled agent has no runtime; its CLI is enough.
+    if ((!runtimeId && !pooled) || creating) return;
     setCreating(true);
     setNameError(null);
     setFormError(null);
@@ -85,8 +89,9 @@ export function useCreateAgentSubmit(options: {
       const agent = await api.createAgent(
         buildCreateAgentRequest({
           draft,
-          runtimeId,
-          runtimeProvider,
+          runtimeId: runtimeId ?? undefined,
+          pooled: pooled ? { provider: pooled.provider } : undefined,
+          runtimeProvider: pooled ? pooled.provider : runtimeProvider,
           template,
           duplicateSource,
         }),

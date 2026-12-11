@@ -22,6 +22,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Agent, UpdateAgentRequest } from "@multica/core/types";
 import {
   type AgentPresenceDetail,
+  agentPlacementMode,
   isAgentRuntimeBound,
   useWorkspacePresenceMap,
 } from "@multica/core/agents";
@@ -245,10 +246,14 @@ export function AgentDetailPage({ agentId }: AgentDetailPageProps) {
       // would clobber a concurrent successful mutation if the failing call
       // resolves last (e.g. flipping visibility then runtime simultaneously
       // and only the visibility PATCH fails).
+      // Joining the pool drops the agent's own runtime; the server echoes
+      // runtime_id "" for a pooled agent, so show that right away too.
       const optimisticData =
-        typeof data.runtime_id === "string"
-          ? { ...data, runtime_bound: data.runtime_id.trim().length > 0 }
-          : data;
+        data.placement_mode === "pooled"
+          ? { ...data, runtime_id: "", runtime_bound: true }
+          : typeof data.runtime_id === "string"
+            ? { ...data, runtime_bound: data.runtime_id.trim().length > 0 }
+            : data;
       const queryKey = workspaceKeys.agents(wsId);
       const detailQueryKey = workspaceKeys.agent(wsId, id);
       const prevAgents = qc.getQueryData<Agent[]>(queryKey);
@@ -440,9 +445,10 @@ export function AgentDetailPage({ agentId }: AgentDetailPageProps) {
 
   const isArchived = !!agent.archived_at;
   const runtimeBound = isAgentRuntimeBound(agent);
-  const runtime = runtimeBound
-    ? runtimes.find((r) => r.id === agent.runtime_id) ?? null
-    : null;
+  const runtime =
+    runtimeBound && agentPlacementMode(agent) === "bound"
+      ? runtimes.find((r) => r.id === agent.runtime_id) ?? null
+      : null;
   const owner = agent.owner_id
     ? members.find((m) => m.user_id === agent.owner_id) ?? null
     : null;

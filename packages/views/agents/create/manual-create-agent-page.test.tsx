@@ -15,6 +15,12 @@ const nav = vi.hoisted(() => ({
   replace: vi.fn(),
 }));
 
+const flags = vi.hoisted(() => ({ pools: false }));
+vi.mock("@multica/core/config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@multica/core/config")>()),
+  useFeatureEnabled: (key: string) => key === "agent_pools_v1" && flags.pools,
+}));
+
 vi.mock("@multica/core/api", () => ({ api: {} }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-test" }));
 vi.mock("@multica/core/paths", () => ({
@@ -81,6 +87,7 @@ describe("ManualCreateAgentPage runtime guard", () => {
     nav.pathname = "/acme/agents/new/manual";
     nav.searchParams = new URLSearchParams();
     nav.replace.mockClear();
+    flags.pools = false;
   });
   afterEach(cleanup);
 
@@ -93,6 +100,18 @@ describe("ManualCreateAgentPage runtime guard", () => {
     nav.searchParams = new URLSearchParams("runtime=rt-1");
     mount();
     expect(nav.replace).not.toHaveBeenCalled();
+  });
+
+  it("stays put when step 1 chose the pool, only while pools are on", () => {
+    nav.searchParams = new URLSearchParams("pool=claude");
+    flags.pools = true;
+    mount();
+    expect(nav.replace).not.toHaveBeenCalled();
+    cleanup();
+
+    flags.pools = false;
+    mount();
+    expect(nav.replace).toHaveBeenCalledWith("/acme/agents/new");
   });
 
   // Desktop: creating replaces the tab URL with the done page while this

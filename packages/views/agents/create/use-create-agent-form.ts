@@ -9,6 +9,7 @@ import {
 } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  applyDraftRuntimeChange,
   EMPTY_AGENT_DRAFT,
   isDraftDescriptionWithinLimit,
   AGENT_CONVERSATION_STARTER_LABEL_MAX_LENGTH,
@@ -27,6 +28,7 @@ import {
   memberListOptions,
   skillListOptions,
 } from "@multica/core/workspace/queries";
+import { poolDiscoveryRuntime } from "../components/pool-tools";
 
 interface CreateAgentForm {
   draft: AgentDraft;
@@ -77,6 +79,11 @@ export function useCreateAgentForm(options?: {
    * MUL-5163 presented runtime A while every message ran on B.
    */
   runtimeSeed?: RuntimeSeed;
+  /**
+   * A pooled agent: no runtime is submitted. The draft's runtime is only the
+   * one whose model catalog stands in for this CLI, and may be empty.
+   */
+  pool?: { provider: string } | null;
 }): CreateAgentForm {
   const wsId = useWorkspaceId();
   const currentUser = useAuthStore((state) => state.user);
@@ -135,12 +142,35 @@ export function useCreateAgentForm(options?: {
   const seedReady = seed.ready;
   const seedRuntimeId = seed.runtimeId;
   const fallbackToFirstUsable = seed.fallbackToFirstUsable !== false;
+  const poolProvider = options?.pool?.provider ?? null;
   useEffect(() => {
-    if (draft.runtimeId || !seedReady) return;
+    if (poolProvider || draft.runtimeId || !seedReady) return;
     const next = seedRuntimeId || (fallbackToFirstUsable ? usableRuntimes[0]?.id : "") || "";
     if (!next) return;
     setDraft((current) => ({ ...current, runtimeId: next }));
-  }, [draft.runtimeId, seedReady, seedRuntimeId, fallbackToFirstUsable, usableRuntimes]);
+  }, [poolProvider, draft.runtimeId, seedReady, seedRuntimeId, fallbackToFirstUsable, usableRuntimes]);
+
+  // Pooled: keep the draft's runtime on a model-discovery runtime for the
+  // pool CLI. A restored draft from another CLI loses its model settings; one
+  // from the same CLI keeps them.
+  const runtimesSettled = runtimesLoaded || runtimesFailed;
+  const poolDiscoveryId = useMemo(
+    () =>
+      poolProvider
+        ? poolDiscoveryRuntime(runtimes, { provider: poolProvider }, currentUserId)?.id ?? ""
+        : "",
+    [poolProvider, runtimes, currentUserId],
+  );
+  useEffect(() => {
+    if (!poolProvider || !runtimesSettled) return;
+    setDraft((current) => {
+      if (current.runtimeId === poolDiscoveryId) return current;
+      const previous = runtimes.find((runtime) => runtime.id === current.runtimeId);
+      return previous?.provider === poolProvider
+        ? { ...current, runtimeId: poolDiscoveryId }
+        : applyDraftRuntimeChange(current, poolDiscoveryId);
+    });
+  }, [poolProvider, poolDiscoveryId, runtimesSettled, runtimes, draft.runtimeId]);
 
   const accessInvalid =
     draft.permissionScope === "members" &&
@@ -160,16 +190,18 @@ export function useCreateAgentForm(options?: {
     setDraft,
     runtimes,
     runtimesLoading,
-    runtimesSettled: runtimesLoaded || runtimesFailed,
+    runtimesSettled,
     usableRuntimes,
     selectedRuntime,
     members,
     workspaceSkills,
     currentUserId,
     draftReady:
-      selectedRuntime != null &&
-      isRuntimeUsableForUser(selectedRuntime, currentUserId) &&
-      (selectedRuntime.provider !== "qoder_cloud" || !!draft.qoderAgentId) &&
+      (poolProvider
+        ? true
+        : selectedRuntime != null &&
+          isRuntimeUsableForUser(selectedRuntime, currentUserId) &&
+          (selectedRuntime.provider !== "qoder_cloud" || !!draft.qoderAgentId)) &&
       isDraftDescriptionWithinLimit(draft.description) &&
       !accessInvalid &&
       !conversationStartersInvalid,

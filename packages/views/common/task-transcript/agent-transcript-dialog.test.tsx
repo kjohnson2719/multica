@@ -1553,3 +1553,46 @@ describe("steering replies in the full log", () => {
     client.clear();
   });
 });
+
+// A pooled run the rebalancer moved names the machine it left and why.
+describe("AgentTranscriptDialog — pool move", () => {
+  const buildServer: AgentRuntime = {
+    ...runtimeFor("claude"),
+    id: "runtime-old",
+    daemon_id: "daemon-old",
+    custom_name: "Build server",
+  };
+
+  it("shows where a moved run came from and why", async () => {
+    vi.mocked(api.listRuntimes).mockResolvedValue([runtimeFor("claude"), buildServer]);
+    renderDialog(items, {
+      task: {
+        ...baseTask,
+        runtime_id: "runtime-1",
+        placement: { rule: "team", moved_from: "runtime-old", move_reason: "offline" },
+      },
+    });
+
+    await userEvent.click(await screen.findByRole("button", { name: "Run details" }));
+    expect(screen.getByText("Moved from")).toBeInTheDocument();
+    expect(await screen.findByText("Build server (machine went offline)")).toBeInTheDocument();
+  });
+
+  it("falls back to generic wording for an unknown machine and reason", async () => {
+    renderDialog(items, {
+      task: {
+        ...baseTask,
+        placement: { rule: "team", moved_from: "runtime-gone", move_reason: "future_reason" },
+      },
+    });
+
+    await userEvent.click(await screen.findByRole("button", { name: "Run details" }));
+    expect(screen.getByText("Another machine (rebalanced)")).toBeInTheDocument();
+  });
+
+  it("shows no move row for a run that was never moved", async () => {
+    renderDialog(items, { task: { ...baseTask, placement: { rule: "team" } } });
+    await userEvent.click(await screen.findByRole("button", { name: "Run details" }));
+    expect(screen.queryByText("Moved from")).not.toBeInTheDocument();
+  });
+});

@@ -450,7 +450,9 @@ function useQueuedWaitSummary(wsId: string, task: AgentTask, name: string): stri
   return useMemo(() => {
     if (!isQueued) return t(($) => $.inline_run.queued);
     const agent = agents?.find((a) => a.id === task.agent_id);
-    const runtime = agent ? (runtimes?.find((r) => r.id === agent.runtime_id) ?? null) : null;
+    // The run's own runtime: a pooled agent has none, and its runs land on
+    // whichever pool machine placement chose.
+    const runtime = agent ? (runtimes?.find((r) => r.id === task.runtime_id) ?? null) : null;
     const presence =
       agent && snapshot
         ? deriveAgentPresenceDetail({

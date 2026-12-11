@@ -42,6 +42,17 @@ describe("blocked trigger copy", () => {
     expect(unbound).toBe(en.comment.trigger_blocked_short_agent_runtime_required);
   });
 
+  // Agent pools: a pooled agent is never unbound; it waits on a pool machine
+  // with its CLI, so it must not be told to bind a runtime.
+  it("names a pooled agent with no pool machine", () => {
+    const pooled = blockedReasonLabel("agent_pool_no_machine", t);
+    expect(pooled).toBe(en.comment.trigger_blocked_agent_pool_no_machine);
+    expect(pooled).not.toBe(blockedReasonLabel("agent_runtime_required", t));
+    expect(blockedShortReasonLabel("agent_pool_no_machine", t)).toBe(
+      en.comment.trigger_blocked_short_agent_pool_no_machine,
+    );
+  });
+
   // MUL-6164 adds the third member of the family: the machine is reachable and
   // its CLI cannot run there. "Offline" copy would send the user to reconnect
   // something that is already connected.

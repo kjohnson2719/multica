@@ -75,6 +75,7 @@
     "run_blocked_invocation_not_allowed": "実行されませんでした — このオートパイロットのエージェントを使用する権限がありません",
     "run_blocked_runtime_offline": "実行されませんでした — エージェントのランタイムがオフラインです",
     "run_blocked_agent_runtime_required": "実行されませんでした — エージェントにランタイムがありません。実行するにはバインドしてください",
+    "run_blocked_agent_pool_no_machine": "実行されませんでした — プール内にエージェントの CLI を実行できるマシンがありません",
     "run_blocked_runtime_access_denied": "実行されませんでした — このエージェントのプライベートランタイムにアクセスできません。ランタイムを公開するか、アクセス可能なランタイムをエージェントにバインドしてください。",
     "run_blocked_target_unavailable": "実行されませんでした — エージェントを利用できません",
     "run_blocked_attribution": "実行されませんでした — このオートパイロットを実行できるアクティブなメンバーがいません。",

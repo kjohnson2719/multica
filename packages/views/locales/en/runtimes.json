@@ -144,6 +144,15 @@
     "diagnostics_cli": "CLI",
     "diagnostics_visibility": "Visibility",
     "concurrency_title": "Concurrency",
+    "pool_role_title": "Pool role",
+    "pool_role_label": {
+      "none": "Not in pool",
+      "team": "Team server",
+      "personal": "Personal: my runs only"
+    },
+    "pool_role_team_hint": "Anyone's runs of pooled agents will use this machine and its CLI login.",
+    "pool_role_machine_hint": "Applies to every runtime you own on this machine.",
+    "pool_role_toast_failed": "Failed to update pool role",
     "concurrency_none": "No limit",
     "concurrency_hint": "Max runs at once across all agents on this runtime ({{min}}–{{max}}). Leave empty for no limit.",
     "toast_concurrency_failed": "Failed to update concurrency limit",

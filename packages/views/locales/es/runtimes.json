@@ -233,6 +233,15 @@
     },
     "usage_title": "Uso",
     "concurrency_title": "Concurrencia",
+    "pool_role_title": "Rol en el pool",
+    "pool_role_label": {
+      "none": "Fuera del pool",
+      "team": "Servidor del equipo",
+      "personal": "Personal: solo mis ejecuciones"
+    },
+    "pool_role_team_hint": "Las ejecuciones de agentes del pool de cualquier miembro usarán esta máquina y la sesión de su CLI.",
+    "pool_role_machine_hint": "Se aplica a todos tus runtimes en esta máquina.",
+    "pool_role_toast_failed": "No se pudo actualizar el rol en el pool",
     "concurrency_none": "Sin límite",
     "concurrency_hint": "Máximo de ejecuciones simultáneas entre todos los agentes de este runtime ({{min}}–{{max}}). Déjalo vacío para no limitarlo.",
     "toast_concurrency_failed": "No se ha podido actualizar el límite de concurrencia"

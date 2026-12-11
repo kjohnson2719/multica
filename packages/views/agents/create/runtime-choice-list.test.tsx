@@ -7,6 +7,12 @@ import enAgents from "../../locales/en/agents.json";
 import enRuntimes from "../../locales/en/runtimes.json";
 import { buildRuntimeMachines } from "../../runtimes/components/runtime-machines";
 import { buildRuntimeChoiceGroups } from "./runtime-choice";
+
+const flags = vi.hoisted(() => ({ pools: false }));
+vi.mock("@multica/core/config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@multica/core/config")>()),
+  useFeatureEnabled: (key: string) => key === "agent_pools_v1" && flags.pools,
+}));
 import {
   RuntimeChoiceList,
   qoderChoiceState,
@@ -109,6 +115,7 @@ function mount(overrides: Partial<RuntimeChoiceListProps> = {}) {
     onConnectQoder: vi.fn(),
     onManageQoder: vi.fn(),
     onAddRemote: vi.fn(),
+    onSelectPool: vi.fn(),
     ...overrides,
   };
   render(
@@ -124,6 +131,7 @@ function mount(overrides: Partial<RuntimeChoiceListProps> = {}) {
 
 afterEach(() => {
   cleanup();
+  flags.pools = false;
 });
 
 describe("RuntimeChoiceList", () => {
@@ -183,5 +191,25 @@ describe("RuntimeChoiceList", () => {
   it("says so when nothing matches the search", () => {
     mount({ query: "zzz" });
     expect(screen.getByText("Nothing matches “zzz”")).toBeInTheDocument();
+  });
+
+  it("offers running on the pool, by CLI, only with the flag on", () => {
+    const pool = [
+      { provider: "claude", machinesOnline: 2 },
+      { provider: "codex", machinesOnline: 1 },
+    ];
+    mount({ pool });
+    expect(screen.queryByText("Run on pool")).toBeNull();
+    expect(screen.queryByRole("button", { name: /machines? online/ })).toBeNull();
+
+    cleanup();
+    flags.pools = true;
+    const props = mount({ pool, poolProvider: "claude" });
+    expect(screen.getByText("Run on pool")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /^Claude.*2 machines online/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: /^Codex.*1 machine online/ }));
+    expect(props.onSelectPool).toHaveBeenCalledWith("codex");
   });
 });
