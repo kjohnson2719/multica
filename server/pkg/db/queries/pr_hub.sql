@@ -77,7 +77,9 @@ ORDER BY pr.gh_updated_at DESC;
 -- name: ListPRHubPullRequestsSince :many
 SELECT pr.* FROM pr_hub_pull_request pr
 WHERE pr.workspace_id = $1
-  AND (pr.gh_created_at >= sqlc.arg(since)::timestamptz OR pr.merged_at >= sqlc.arg(since)::timestamptz)
+  AND (pr.gh_created_at >= sqlc.arg(since)::timestamptz
+       OR pr.merged_at >= sqlc.arg(since)::timestamptz
+       OR pr.first_review_at >= sqlc.arg(since)::timestamptz)
   AND NOT EXISTS (
       SELECT 1 FROM pr_hub_hidden_repo h
       WHERE h.workspace_id = pr.workspace_id

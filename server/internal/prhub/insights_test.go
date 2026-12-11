@@ -127,3 +127,18 @@ func TestComputeInsightsOpenSetIncludesOldPRs(t *testing.T) {
 		}
 	}
 }
+
+func TestComputeInsightsReviewMedianEdgeCases(t *testing.T) {
+	now := at("2026-12-09T12:00:00Z")
+	rows := []db.PrHubPullRequest{
+		// Created long before the window, first reviewed this week.
+		{State: "merged", GhCreatedAt: ts(at("2026-09-20T00:00:00Z")), FirstReviewAt: ts(at("2026-12-07T01:00:00Z"))},
+		// A review dated before creation is ignored.
+		{State: "open", GhCreatedAt: ts(at("2026-12-08T10:00:00Z")), FirstReviewAt: ts(at("2026-12-08T09:00:00Z"))},
+	}
+	got := ComputeInsights(rows, nil, now)
+	m := got.Weeks[7].MedianFirstReviewHours
+	if want := at("2026-12-07T01:00:00Z").Sub(at("2026-09-20T00:00:00Z")).Hours(); m == nil || *m != want {
+		t.Fatalf("median = %v, want %v from the old PR alone", m, want)
+	}
+}

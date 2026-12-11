@@ -434,7 +434,9 @@ func (q *Queries) ListPRHubOpenPullRequests(ctx context.Context, workspaceID pgt
 const listPRHubPullRequestsSince = `-- name: ListPRHubPullRequestsSince :many
 SELECT pr.id, pr.workspace_id, pr.installation_id, pr.repo_owner, pr.repo_name, pr.number, pr.node_id, pr.title, pr.url, pr.state, pr.author_login, pr.author_type, pr.head_ref, pr.head_sha, pr.base_ref, pr.additions, pr.deletions, pr.changed_files, pr.review_decision, pr.check_status, pr.mergeable, pr.review_requests, pr.reviews, pr.gh_created_at, pr.gh_updated_at, pr.merged_at, pr.closed_at, pr.first_review_at, pr.synced_at FROM pr_hub_pull_request pr
 WHERE pr.workspace_id = $1
-  AND (pr.gh_created_at >= $2::timestamptz OR pr.merged_at >= $2::timestamptz)
+  AND (pr.gh_created_at >= $2::timestamptz
+       OR pr.merged_at >= $2::timestamptz
+       OR pr.first_review_at >= $2::timestamptz)
   AND NOT EXISTS (
       SELECT 1 FROM pr_hub_hidden_repo h
       WHERE h.workspace_id = pr.workspace_id

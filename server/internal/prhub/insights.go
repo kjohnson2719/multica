@@ -71,8 +71,11 @@ func ComputeInsights(history, open []db.PrHubPullRequest, now time.Time) Insight
 			}
 		}
 		if pr.FirstReviewAt.Valid && pr.GhCreatedAt.Valid {
-			if i := bucket(pr.FirstReviewAt.Time); i >= 0 {
-				reviewHours[i] = append(reviewHours[i], pr.FirstReviewAt.Time.Sub(pr.GhCreatedAt.Time).Hours())
+			// A review dated before the PR was opened is bad data; skip it.
+			if d := pr.FirstReviewAt.Time.Sub(pr.GhCreatedAt.Time); d >= 0 {
+				if i := bucket(pr.FirstReviewAt.Time); i >= 0 {
+					reviewHours[i] = append(reviewHours[i], d.Hours())
+				}
 			}
 		}
 	}

@@ -361,24 +361,39 @@ func TestAgentBranchNames(t *testing.T) {
 
 func TestInsightsEndpointRepoScope(t *testing.T) {
 	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
-	seed := func(repo string, number int, state string, createdAgo, mergedAgo time.Duration) {
+	// Anchor timestamps to the start of the current UTC week so the weekly
+	// assertions hold on any day.
+	now := time.Now().UTC()
+	monday := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	monday = monday.AddDate(0, 0, -((int(monday.Weekday()) + 6) % 7))
+	days := func(n int) time.Time { return now.Add(-time.Duration(n) * 24 * time.Hour) }
+	var none time.Time
+
+	seed := func(repo string, number int, state string, created, merged, reviewed time.Time) {
 		owner, name, _ := strings.Cut(repo, "/")
-		var merged any
-		if mergedAgo > 0 {
-			merged = time.Now().Add(-mergedAgo)
+		nullable := func(t time.Time) any {
+			if t.IsZero() {
+				return nil
+			}
+			return t
 		}
 		p.f.Exec(t, `INSERT INTO pr_hub_pull_request
 			(workspace_id, installation_id, repo_owner, repo_name, number, node_id, title, url, state,
-			 author_login, author_type, head_ref, head_sha, base_ref, gh_created_at, gh_updated_at, merged_at)
+			 author_login, author_type, head_ref, head_sha, base_ref, gh_created_at, gh_updated_at, merged_at, first_review_at)
 			VALUES ($1, 1, $2, $3, $4, 'node', 'PR', 'https://github.com/x/y/pull/1', $5,
-			 'octocat', 'User', 'feature', 'abc123', 'main', $6, now(), $7)`,
-			p.ws, owner, name, number, state, time.Now().Add(-createdAgo), merged)
+			 'octocat', 'User', 'feature', 'abc123', 'main', $6, now(), $7, $8)`,
+			p.ws, owner, name, number, state, created, nullable(merged), nullable(reviewed))
 	}
-	seed("acme/api", 1, "open", 10*24*time.Hour, 0)
-	seed("acme/api", 2, "draft", time.Hour, 0)
-	seed("acme/web", 1, "open", 12*24*time.Hour, 0)
-	seed("acme/web", 2, "open", 13*24*time.Hour, 0)
-	seed("acme/web", 3, "open", 90*24*time.Hour, 0) // older than the weekly window
+	seed("acme/api", 1, "open", days(10), none, none)
+	seed("acme/api", 2, "draft", monday, none, none)
+	seed("acme/api", 3, "merged", monday, monday.Add(time.Hour), monday.Add(2*time.Hour))
+	// Created before the weekly window, first reviewed this week: only its
+	// review turnaround (80 days and 4 hours) counts.
+	seed("acme/api", 4, "closed", monday.AddDate(0, 0, -80), none, monday.Add(4*time.Hour))
+	seed("acme/web", 1, "open", days(12), none, none)
+	seed("acme/web", 2, "open", days(13), none, none)
+	seed("acme/web", 3, "open", days(90), none, none) // older than the weekly window
+	seed("acme/web", 4, "merged", monday, monday.Add(time.Hour), monday.Add(6*time.Hour))
 
 	get := func(query string) (int, PRHubInsightsResponse) {
 		req := newRequest(http.MethodGet, "/api/pull-requests/insights"+query, nil)
@@ -393,19 +408,40 @@ func TestInsightsEndpointRepoScope(t *testing.T) {
 		}
 		return rec.Code, resp
 	}
+	median := func(m *float64) float64 {
+		if m == nil {
+			t.Fatal("median_first_review_hours is null")
+		}
+		return *m
+	}
 
 	_, all := get("")
 	if len(all.Weeks) != 8 || all.Headline.Open != 5 || all.Headline.Drafts != 1 || all.Headline.OpenOverWeek != 4 {
 		t.Fatalf("workspace-wide headline = %+v (weeks %d)", all.Headline, len(all.Weeks))
 	}
+	cur := all.Weeks[7]
+	if cur.Opened != 3 || cur.Merged != 2 || median(cur.MedianFirstReviewHours) != 6 {
+		t.Fatalf("workspace-wide current week = %+v, want opened 3, merged 2, median 6", cur)
+	}
+
 	_, api := get("?repo=acme/api")
 	if api.Headline.Open != 2 || api.Headline.Drafts != 1 || api.Headline.OpenOverWeek != 1 {
 		t.Fatalf("acme/api headline = %+v", api.Headline)
 	}
-	_, mixed := get("?repo=ACME/Web")
-	if mixed.Headline.Open != 3 {
-		t.Fatalf("repo filter is not case-insensitive: %+v", mixed.Headline)
+	cur = api.Weeks[7]
+	if cur.Opened != 2 || cur.Merged != 1 || median(cur.MedianFirstReviewHours) != (2+float64(80*24+4))/2 {
+		t.Fatalf("acme/api current week = %+v, want opened 2, merged 1, median 963", cur)
 	}
+
+	_, web := get("?repo=ACME/Web")
+	if web.Headline.Open != 3 {
+		t.Fatalf("repo filter is not case-insensitive: %+v", web.Headline)
+	}
+	cur = web.Weeks[7]
+	if cur.Opened != 1 || cur.Merged != 1 || median(cur.MedianFirstReviewHours) != 6 {
+		t.Fatalf("acme/web current week = %+v, want opened 1, merged 1, median 6", cur)
+	}
+
 	for _, bad := range []string{"?repo=acme", "?repo=/api", "?repo=acme/", "?repo=a/b/c"} {
 		if code, _ := get(bad); code != http.StatusBadRequest {
 			t.Fatalf("%s: status %d, want 400", bad, code)
