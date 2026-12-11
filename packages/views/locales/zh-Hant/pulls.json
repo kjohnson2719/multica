@@ -15,7 +15,10 @@
     "empty_needs_hint": "請你審查的 PR，以及你自己需要跟進的 PR，會顯示在這裡。",
     "empty_filtered": "沒有符合的開啟中拉取請求。",
     "empty_filtered_hint": "試試其他檢視，或清除篩選條件。",
-    "close_details": "關閉詳情"
+    "close_details": "關閉詳情",
+    "loading": "正在載入拉取請求",
+    "load_failed": "無法載入拉取請求",
+    "retry": "重試"
   },
   "views": {
     "needs": "待你處理",

@@ -26,8 +26,15 @@ vi.mock("@multica/core/paths", async (importOriginal) => ({
   }),
 }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws" }));
-const access = vi.hoisted(() => ({ guest: false }));
-vi.mock("@multica/core/permissions", () => ({ useIsGuest: () => access.guest }));
+const access = vi.hoisted(() => ({ guest: false, loading: false }));
+vi.mock("@multica/core/permissions", () => ({
+  useCurrentMember: () => ({
+    userId: "u1",
+    role: access.loading ? null : access.guest ? "guest" : "member",
+    member: null,
+    isLoading: access.loading,
+  }),
+}));
 
 const DAY = 86_400_000;
 const iso = (daysAgo: number) => new Date(Date.now() - daysAgo * DAY).toISOString();
@@ -121,6 +128,7 @@ const checkboxOf = (title: string) => within(rowByTitle(title)).getByRole("check
 
 beforeEach(() => {
   access.guest = false;
+  access.loading = false;
   configStore.getState().setFeatureFlags({ [PR_HUB_FLAG]: true });
   respond();
   vi.mocked(api.listPullsViews).mockReset().mockResolvedValue([]);
@@ -155,6 +163,33 @@ describe("PullsPage list", () => {
     expect(checkboxOf(titles[2]!)).toHaveAttribute("aria-checked", "true");
     expect(checkboxOf(titles[3]!)).toHaveAttribute("aria-checked", "false");
     expect(screen.getByRole("toolbar")).toHaveTextContent("3 selected");
+  });
+
+  it("a shift-click range takes the anchor row's state", async () => {
+    mount("/ws/pulls?view=everyone&group=none");
+    await screen.findByText("Ready");
+    const titles = rowTitles();
+    const state = () => titles.map((title) => checkboxOf(title).getAttribute("aria-checked"));
+    fireEvent.click(checkboxOf(titles[0]!));
+    fireEvent.click(checkboxOf(titles[2]!), { shiftKey: true });
+    expect(state().slice(0, 4)).toEqual(["true", "true", "true", "false"]);
+    // Unchecking row 1 makes it the anchor; a range from it unchecks.
+    fireEvent.click(checkboxOf(titles[1]!));
+    fireEvent.click(checkboxOf(titles[3]!), { shiftKey: true });
+    expect(state().slice(0, 4)).toEqual(["true", "false", "false", "false"]);
+  });
+
+  it("Esc closes the detail at once when the checked rows were filtered out", async () => {
+    mount("/ws/pulls?view=everyone&group=none&pr=acme%2Fapi%232");
+    await screen.findByText("Ready");
+    fireEvent.click(checkboxOf("Ready"));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search pull requests" }), {
+      target: { value: "Draft" },
+    });
+    await waitFor(() => expect(rowTitles()).not.toContain("Ready"));
+    expect(screen.getByRole("complementary")).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("list"), { key: "Escape" });
+    expect(screen.queryByRole("complementary")).toBeNull();
   });
 
   it("bulk bar offers drafts action only for viewer drafts", async () => {
@@ -228,7 +263,7 @@ describe("PullsPage list", () => {
   it("stale repos notice lists repos", async () => {
     respond({ stale_repos: ["acme/web", "acme/docs"] });
     mount();
-    const notice = await screen.findByRole("status");
+    const notice = (await screen.findByText(/couldn't sync/)).closest<HTMLElement>("[role=status]")!;
     expect(notice).toHaveTextContent("2 repos couldn't sync; showing last known results");
     expect(within(notice).getByText("acme/web")).toBeInTheDocument();
     expect(within(notice).getByText("acme/docs")).toBeInTheDocument();
@@ -240,6 +275,38 @@ describe("PullsPage list", () => {
     respond({ items: [pr({ number: 9, title: "Not mine" })] });
     mount("/ws/pulls");
     expect(await screen.findByText("Nothing is waiting on you.")).toBeInTheDocument();
+  });
+
+  it("treats a repo scope as a filter for the empty state", async () => {
+    respond({ items: [pr({ number: 9, title: "Not mine" })] });
+    mount("/ws/pulls?repo=acme%2Fweb");
+    expect(await screen.findByText("No open pull requests match.")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing is waiting on you.")).toBeNull();
+  });
+
+  it("shows placeholder rows while the list loads", async () => {
+    vi.mocked(api.listPulls).mockReset().mockReturnValue(new Promise(() => {}));
+    mount();
+    expect(await screen.findByRole("status", { name: "Loading pull requests" })).toBeInTheDocument();
+  });
+
+  it("offers a retry when the list fails to load", async () => {
+    vi.mocked(api.listPulls).mockReset().mockRejectedValue(new Error("boom"));
+    mount();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't load pull requests");
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(api.listPulls).toHaveBeenCalledTimes(2));
+  });
+
+  it("fetches nothing until the viewer's membership is known", async () => {
+    access.loading = true;
+    mount();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Pull requests");
+    expect(screen.queryByText("Pull requests aren't enabled in this workspace")).toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(api.listPulls).not.toHaveBeenCalled();
+    expect(api.listPullsViews).not.toHaveBeenCalled();
   });
 
   it("renders a notice and fetches nothing when the hub is off", async () => {
@@ -254,5 +321,6 @@ describe("PullsPage list", () => {
     mount();
     expect(screen.getByText("Pull requests aren't enabled in this workspace")).toBeInTheDocument();
     expect(api.listPulls).not.toHaveBeenCalled();
+    expect(api.listPullsViews).not.toHaveBeenCalled();
   });
 });

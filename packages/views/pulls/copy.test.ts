@@ -70,6 +70,17 @@ describe("openInGitHub", () => {
     expect(tab.opener).toBeNull();
   });
 
+  it("skips URLs that are not http(s) without counting them as blocked", () => {
+    const open = vi.spyOn(window, "open").mockReturnValue({ opener: null } as Window);
+    const unsafe = [
+      { ...PR, number: 13, url: "javascript:alert(1)" },
+      { ...PR, number: 14, url: "data:text/html,hi" },
+    ];
+    expect(openInGitHub([...unsafe, { ...PR, url: "HTTPS://github.com/acme/api/pull/12" }])).toBe(0);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith("HTTPS://github.com/acme/api/pull/12", "_blank");
+  });
+
   it("hands every URL to the desktop shell and blocks none", () => {
     const openExternal = vi.fn();
     Object.defineProperty(window, "desktopAPI", { configurable: true, value: { openExternal } });

@@ -15,7 +15,10 @@
     "empty_needs_hint": "요청받은 리뷰와 내가 조치해야 할 PR이 여기에 표시됩니다.",
     "empty_filtered": "일치하는 열린 풀 리퀘스트가 없습니다.",
     "empty_filtered_hint": "다른 보기를 시도하거나 필터를 지우세요.",
-    "close_details": "세부 정보 닫기"
+    "close_details": "세부 정보 닫기",
+    "loading": "풀 리퀘스트를 불러오는 중",
+    "load_failed": "풀 리퀘스트를 불러오지 못했습니다",
+    "retry": "다시 시도"
   },
   "views": {
     "needs": "내 차례",

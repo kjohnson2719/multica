@@ -15,7 +15,10 @@
     "empty_needs_hint": "请你审查的 PR，以及你自己需要跟进的 PR，会显示在这里。",
     "empty_filtered": "没有匹配的打开的拉取请求。",
     "empty_filtered_hint": "试试其他视图，或清除筛选条件。",
-    "close_details": "关闭详情"
+    "close_details": "关闭详情",
+    "loading": "正在加载拉取请求",
+    "load_failed": "无法加载拉取请求",
+    "retry": "重试"
   },
   "views": {
     "needs": "待你处理",

@@ -1,6 +1,14 @@
 "use client";
 
-import { useCallback, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import { BookOpen, ChevronRight, CircleCheck, Search } from "@multica/ui/icons";
 import { cn } from "@multica/ui/lib/utils";
 import { Kbd, KbdGlyph } from "@multica/ui/components/ui/kbd";
@@ -167,19 +175,25 @@ export function PullsList({
       : [menuRow]
     : [];
 
-  const toggle = useCallback(
-    (key: string, shift: boolean) => {
-      const on = !checked.has(key);
-      const from = anchor ? order.indexOf(anchor) : -1;
-      const to = order.indexOf(key);
-      const keys =
-        shift && from !== -1 && to !== -1
-          ? order.slice(Math.min(from, to), Math.max(from, to) + 1)
-          : [key];
-      onCheck(keys, on, key);
-    },
-    [checked, anchor, order, onCheck],
-  );
+  // Row callbacks read the latest selection through a ref, so they keep one
+  // identity and the memoized rows only re-render when their own props change.
+  const latest = useRef({ checked, anchor, order, onSelect, onCheck });
+  useEffect(() => {
+    latest.current = { checked, anchor, order, onSelect, onCheck };
+  });
+
+  const toggle = useCallback((key: string, shift: boolean) => {
+    const { checked, anchor, order, onCheck } = latest.current;
+    const from = anchor ? order.indexOf(anchor) : -1;
+    const to = order.indexOf(key);
+    if (shift && anchor && from !== -1 && to !== -1) {
+      // A range takes the anchor row's state: it checks from a checked row
+      // and unchecks from an unchecked one.
+      onCheck(order.slice(Math.min(from, to), Math.max(from, to) + 1), checked.has(anchor), key);
+      return;
+    }
+    onCheck([key], !checked.has(key), key);
+  }, []);
 
   const onRowClick = useCallback(
     (key: string, event: MouseEvent) => {
@@ -187,18 +201,19 @@ export function PullsList({
         toggle(key, true);
         return;
       }
-      onSelect(key);
+      latest.current.onSelect(key);
     },
-    [toggle, onSelect],
+    [toggle],
   );
 
+  const { openAtPointer } = rowMenu;
   const onMenu = useCallback(
     (key: string, event: MouseEvent) => {
       if (!shouldOpenRowMenu(event, { deferToContent: true })) return;
       setMenuKey(key);
-      rowMenu.openAtPointer(event);
+      openAtPointer(event);
     },
-    [rowMenu],
+    [openAtPointer],
   );
 
   const move = (step: 1 | -1) => {
@@ -265,7 +280,11 @@ export function PullsList({
     );
 
   return (
+    // The rows stay list items (aria-current marks the open one) rather than
+    // listbox options with aria-selected: an option may not hold the row's
+    // checkbox and issue link.
     <div
+      role="group"
       tabIndex={0}
       aria-label={t(($) => $.page.title)}
       onKeyDown={onKeyDown}

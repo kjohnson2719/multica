@@ -16,7 +16,10 @@
     "empty_needs_hint": "Les revues qu'on vous demande et vos PR qui attendent une action de votre part apparaissent ici.",
     "empty_filtered": "Aucune pull request ouverte ne correspond.",
     "empty_filtered_hint": "Essayez une autre vue ou retirez les filtres.",
-    "close_details": "Fermer les détails"
+    "close_details": "Fermer les détails",
+    "loading": "Chargement des pull requests",
+    "load_failed": "Impossible de charger les pull requests",
+    "retry": "Réessayer"
   },
   "views": {
     "needs": "À traiter",

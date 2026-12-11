@@ -15,7 +15,10 @@
     "empty_needs_hint": "依頼されたレビューと、対応が必要な自分の PR がここに表示されます。",
     "empty_filtered": "条件に一致するオープンなプルリクエストはありません。",
     "empty_filtered_hint": "別のビューを試すか、フィルターをクリアしてください。",
-    "close_details": "詳細を閉じる"
+    "close_details": "詳細を閉じる",
+    "loading": "プルリクエストを読み込み中",
+    "load_failed": "プルリクエストを読み込めませんでした",
+    "retry": "再試行"
   },
   "views": {
     "needs": "要対応",

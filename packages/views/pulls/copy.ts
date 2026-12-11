@@ -84,6 +84,8 @@ export function copyLinks(prs: LinkablePull[]): Promise<void> {
   return copyText(text, html);
 }
 
+const WEB_URL = /^https?:/i;
+
 function hasDesktopShell(): boolean {
   const desktopAPI = (window as unknown as { desktopAPI?: { openExternal?: unknown } }).desktopAPI;
   return typeof desktopAPI?.openExternal === "function";
@@ -100,12 +102,14 @@ function hasDesktopShell(): boolean {
  */
 export function openInGitHub(prs: LinkablePull[]): number {
   if (typeof window === "undefined") return 0;
+  // Only web links: a URL with another scheme is skipped, not counted as blocked.
+  const links = prs.filter((pr) => WEB_URL.test(pr.url));
   if (hasDesktopShell()) {
-    for (const pr of prs) openExternal(pr.url);
+    for (const pr of links) openExternal(pr.url);
     return 0;
   }
   let blocked = 0;
-  for (const pr of prs) {
+  for (const pr of links) {
     const tab = window.open(pr.url, "_blank");
     if (tab) tab.opener = null;
     else blocked++;

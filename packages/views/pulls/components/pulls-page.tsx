@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  AlertCircle,
   BarChart3,
   Bell,
   Bot,
@@ -17,11 +18,12 @@ import {
   X,
 } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
+import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { IconButton } from "@multica/ui/components/common/icon-button";
 import { useFeatureEnabled } from "@multica/core/config";
 import { PR_HUB_FLAG } from "@multica/core/feature-flags/keys";
 import { useCurrentWorkspace } from "@multica/core/paths";
-import { useIsGuest } from "@multica/core/permissions";
+import { useCurrentMember } from "@multica/core/permissions";
 import { BUILTIN_VIEWS, inView, matches } from "@multica/core/pulls/logic";
 import { pullsListOptions, pullsViewsOptions } from "@multica/core/pulls/queries";
 import type { PullItem, PullsSavedView } from "@multica/core/types";
@@ -121,24 +123,44 @@ function StaleReposNotice({ repos }: { repos: string[] }) {
 
 /**
  * The Pull requests page. With the hub flag off, or for a guest, a direct
- * link renders a notice and fetches nothing.
+ * link renders a notice and fetches nothing; until the viewer's membership
+ * is known it renders only the header, so a guest never fetches either.
  */
 export function PullsPage() {
   const { t } = useT("pulls");
   const wsId = useCurrentWorkspace()?.id ?? "";
   const enabled = useFeatureEnabled(PR_HUB_FLAG, false);
-  const guest = useIsGuest(wsId);
-  if (!enabled || guest) {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col">
-        <PageHeader>
-          <h1 className="min-w-0 flex-1 truncate text-body font-medium">{t(($) => $.page.title)}</h1>
-        </PageHeader>
+  const { role, isLoading } = useCurrentMember(wsId);
+  if (enabled && !isLoading && role !== "guest") return <PullsPageContent wsId={wsId} />;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <PageHeader>
+        <h1 className="min-w-0 flex-1 truncate text-body font-medium">{t(($) => $.page.title)}</h1>
+      </PageHeader>
+      {(!enabled || !isLoading) && (
         <CollectionPageState icon={GitPullRequest} title={t(($) => $.page.disabled)} />
-      </div>
-    );
-  }
-  return <PullsPageContent wsId={wsId} />;
+      )}
+    </div>
+  );
+}
+
+/** Placeholder rows while the list loads, at the list's row height. */
+function ListSkeleton() {
+  const { t } = useT("pulls");
+  return (
+    <div role="status" aria-busy="true" aria-label={t(($) => $.page.loading)}>
+      {Array.from({ length: 8 }, (_, i) => (
+        <div
+          key={i}
+          className="flex h-[var(--issue-row-height)] items-center gap-3 px-[var(--issue-row-padding-x,1rem)]"
+        >
+          <Skeleton className="size-3.5 shrink-0" />
+          <Skeleton className="h-3.5 w-20 shrink-0" />
+          <Skeleton className="h-3.5 w-64 max-w-full" />
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function useViewLabel(view: string, savedViews: PullsSavedView[]): string {
@@ -169,7 +191,7 @@ function PullsPageContent({ wsId }: { wsId: string }) {
   const [band, setBand] = useBandPreference();
   const actions = usePullActions();
 
-  const { data: list } = useQuery(pullsListOptions(wsId));
+  const { data: list, isError, refetch } = useQuery(pullsListOptions(wsId));
   const { data: savedViews = EMPTY_VIEWS } = useQuery(pullsViewsOptions(wsId));
   const items = list?.items ?? EMPTY_ITEMS;
   const viewer = list?.viewer_login ?? null;
@@ -204,6 +226,16 @@ function PullsPageContent({ wsId }: { wsId: string }) {
 
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
+  // Checked rows a filter or a refresh hides stop being checked, so Esc and
+  // the bulk bar never act on rows the viewer cannot see.
+  const [rowsSeen, setRowsSeen] = useState(rows);
+  if (rowsSeen !== rows) {
+    setRowsSeen(rows);
+    const shown = new Set(rows.map(prKey));
+    if ([...checked].some((key) => !shown.has(key))) {
+      setChecked(new Set([...checked].filter((key) => shown.has(key))));
+    }
+  }
   const picked = useMemo(() => rows.filter((pr) => checked.has(prKey(pr))), [rows, checked]);
   const selected = selectedKey ? items.find((pr) => prKey(pr) === selectedKey) : undefined;
 
@@ -218,13 +250,6 @@ function PullsPageContent({ wsId }: { wsId: string }) {
     });
     setAnchor(next);
   }, []);
-  const onSelect = useCallback(
-    (key: string | null) => {
-      if (key) setAnchor(key);
-      select(key);
-    },
-    [select],
-  );
 
   // Esc closes the row menu first (the menu does that itself), then clears
   // the checked rows, then closes the detail pane.
@@ -311,18 +336,35 @@ function PullsPageContent({ wsId }: { wsId: string }) {
                   the list, while Charts is on and no PR is open. */}
               {band && !selected && <div data-slot="pulls-chart-band" />}
               <div className="@container min-h-0 flex-1 overflow-y-auto">
-                {list && (
+                {!list && isError ? (
+                  <CollectionPageState
+                    role="alert"
+                    tone="destructive"
+                    icon={AlertCircle}
+                    size="compact"
+                    title={t(($) => $.page.load_failed)}
+                    actions={
+                      <Button type="button" variant="outline" size="sm" onClick={() => refetch()}>
+                        {t(($) => $.page.retry)}
+                      </Button>
+                    }
+                  />
+                ) : !list ? (
+                  <ListSkeleton />
+                ) : (
                   <PullsList
                     rows={rows}
                     now={now}
                     group={state.group}
                     view={state.view}
                     viewer={viewer}
-                    unfiltered={!state.author && !state.status && !state.issue && !state.q}
+                    unfiltered={
+                      !state.repo && !state.author && !state.status && !state.issue && !state.q
+                    }
                     checked={checked}
                     selectedKey={selectedKey}
                     actions={actions}
-                    onSelect={onSelect}
+                    onSelect={select}
                     onCheck={onCheck}
                     anchor={anchor}
                     onShowRepo={(repo) => set({ repo })}

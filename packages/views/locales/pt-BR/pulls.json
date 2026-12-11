@@ -16,7 +16,10 @@
     "empty_needs_hint": "Revisões pedidas a você e seus PRs que precisam de uma ação aparecem aqui.",
     "empty_filtered": "Nenhum pull request aberto corresponde.",
     "empty_filtered_hint": "Tente outra visualização ou limpe os filtros.",
-    "close_details": "Fechar detalhes"
+    "close_details": "Fechar detalhes",
+    "loading": "Carregando pull requests",
+    "load_failed": "Não foi possível carregar os pull requests",
+    "retry": "Tentar novamente"
   },
   "views": {
     "needs": "Aguardam você",

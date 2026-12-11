@@ -16,7 +16,10 @@
     "empty_needs_hint": "Reviews you're asked for and your own PRs that need a move show up here.",
     "empty_filtered": "No open pull requests match.",
     "empty_filtered_hint": "Try another view, or clear the filters.",
-    "close_details": "Close details"
+    "close_details": "Close details",
+    "loading": "Loading pull requests",
+    "load_failed": "Couldn't load pull requests",
+    "retry": "Try again"
   },
   "views": {
     "needs": "Needs you",
