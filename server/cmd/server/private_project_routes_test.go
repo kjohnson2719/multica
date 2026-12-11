@@ -77,6 +77,7 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"invitations/{invitationId}":     {why: "a workspace invitation"},
 	"share-links/{code}":             {why: "a workspace join link"},
 	"share-links/{linkId}":           {why: "a workspace join link"},
+	"views/{viewId}":                 {why: "a pull request hub saved view, which holds filters only"},
 	"tokens/{id}":                    {why: "the caller's own access token"},
 	"grants/{id}":                    {why: "the caller's own MCP OAuth grant"},
 	"checkout-sessions/{sessionId}":  {why: "a billing checkout"},
