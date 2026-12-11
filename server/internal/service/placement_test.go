@@ -48,13 +48,19 @@ func TestChoosePlacementHomeRuntimeEvenIfBusy(t *testing.T) {
 	}
 }
 
-func TestChoosePlacementOfflineHomeIsSkipped(t *testing.T) {
+func TestChoosePlacementOfflineHomeStillChosen(t *testing.T) {
 	home := teamCand(1, "d1", 0, 0, 4)
 	home.Online = false
 	other := teamCand(2, "d2", 0, 0, 4)
-	d := mustPlace(t, PlacementInput{Candidates: []PoolCandidate{home, other}, HomeRuntimeID: home.RuntimeID})
+	in := PlacementInput{Candidates: []PoolCandidate{home, other}, HomeRuntimeID: home.RuntimeID}
+	d := mustPlace(t, in)
+	if d.RuntimeID != home.RuntimeID || d.Rule != PlacementHomeRuntime {
+		t.Fatalf("got %+v, want offline home runtime", d)
+	}
+	in.ExcludeDaemonIDs = []string{"d1"}
+	d = mustPlace(t, in)
 	if d.RuntimeID != other.RuntimeID || d.Rule != PlacementTeam {
-		t.Fatalf("got %+v, want team %v", d, other.RuntimeID)
+		t.Fatalf("excluded home: got %+v, want team", d)
 	}
 }
 

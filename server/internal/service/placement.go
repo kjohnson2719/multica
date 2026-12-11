@@ -132,10 +132,11 @@ func choosePlacement(in PlacementInput) (PlacementDecision, error) {
 		cands = kept
 	}
 
-	// 1. Home runtime, even when busy.
+	// 1. Home runtime, even when busy or offline (the rebalancer moves a home
+	// placement only after it has been offline long enough).
 	if !in.FreshSession && in.HomeRuntimeID.Valid {
 		for _, c := range cands {
-			if c.RuntimeID == in.HomeRuntimeID && c.Online {
+			if c.RuntimeID == in.HomeRuntimeID {
 				return PlacementDecision{RuntimeID: c.RuntimeID, Rule: PlacementHomeRuntime}, nil
 			}
 		}
