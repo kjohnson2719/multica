@@ -42,7 +42,8 @@ func TestGitHubSetupRejectsUnverifiedInstallation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/github/setup?installation_id=%d&state=%s", installationID, url.QueryEscape(state)), nil)
+	// reauth=1: the user already went through GitHub's authorization and still has no code.
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/github/setup?installation_id=%d&reauth=1&state=%s", installationID, url.QueryEscape(state)), nil)
 	rec := httptest.NewRecorder()
 	testHandler.GitHubSetupCallback(rec, req)
 	rows, err := testHandler.Queries.ListGitHubInstallationsByInstallationID(req.Context(), installationID)
@@ -54,6 +55,52 @@ func TestGitHubSetupRejectsUnverifiedInstallation(t *testing.T) {
 	}
 	if rec.Code != http.StatusFound || !strings.Contains(rec.Header().Get("Location"), "github_error=missing_authorization") {
 		t.Fatalf("callback = %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+// An installation already on the account returns as an update with no code;
+// a workspace without a binding is sent through GitHub's authorization once.
+func TestGitHubSetupUpdateWithoutCodeReauthorizes(t *testing.T) {
+	if testHandler == nil {
+		t.Fatal("handler fixture requires an isolated database")
+	}
+	t.Setenv("GITHUB_WEBHOOK_SECRET", "ownership-test-secret")
+	t.Setenv("GITHUB_APP_CLIENT_ID", "test-client")
+	t.Setenv("GITHUB_APP_CLIENT_SECRET", "test-client-secret")
+	prev := testHandler.cfg.PublicURL
+	testHandler.cfg.PublicURL = "https://api.example.test/"
+	t.Cleanup(func() { testHandler.cfg.PublicURL = prev })
+	installationID := time.Now().UnixNano()
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM github_installation WHERE installation_id = $1`, installationID)
+	})
+	state, err := signState(testWorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/github/setup?installation_id=%d&setup_action=update&state=%s", installationID, url.QueryEscape(state)), nil)
+	rec := httptest.NewRecorder()
+	testHandler.GitHubSetupCallback(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("callback = %d", rec.Code)
+	}
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc.Path != "/login/oauth/authorize" || loc.Query().Get("client_id") != "test-client" || loc.Query().Get("state") != state {
+		t.Fatalf("not sent to GitHub authorization: %s", loc)
+	}
+	want := fmt.Sprintf("https://api.example.test/api/github/setup?installation_id=%d&reauth=1", installationID)
+	if got := loc.Query().Get("redirect_uri"); got != want {
+		t.Fatalf("redirect_uri = %q, want %q", got, want)
+	}
+	rows, err := testHandler.Queries.ListGitHubInstallationsByInstallationID(req.Context(), installationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("bound before authorization: %d bindings", len(rows))
 	}
 }
 
