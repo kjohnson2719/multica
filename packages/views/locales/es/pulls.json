@@ -1,6 +1,22 @@
 {
   "page": {
-    "title": "Pull requests"
+    "title": "Pull requests",
+    "disabled": "Los pull requests no están activados en este espacio de trabajo",
+    "repo_scope_clear": "Mostrar todos los repos",
+    "synced": "Sincronizado {{time}}",
+    "refreshing": "Actualizando…",
+    "charts": "Gráficos",
+    "copy_shown": "Copiar visibles",
+    "copy_shown_hint": "Copiar todos los PRs visibles como enlaces de Slack",
+    "stale_one": "{{count}} repo no se pudo sincronizar; se muestran los últimos resultados conocidos",
+    "stale_other": "{{count}} repos no se pudieron sincronizar; se muestran los últimos resultados conocidos",
+    "stale_repos": "Qué repos",
+    "dismiss": "Descartar",
+    "empty_needs": "Nada te está esperando.",
+    "empty_needs_hint": "Aquí aparecen las revisiones que te piden y tus PRs que necesitan un paso tuyo.",
+    "empty_filtered": "Ningún pull request abierto coincide.",
+    "empty_filtered_hint": "Prueba otra vista o quita los filtros.",
+    "close_details": "Cerrar detalles"
   },
   "views": {
     "needs": "Te esperan",
@@ -35,5 +51,108 @@
     "toast_delete_failed": "No se pudo eliminar la vista",
     "toast_hide_failed": "No se pudo ocultar el repo",
     "toast_unhide_failed": "No se pudo volver a mostrar el repo"
+  },
+  "keys": {
+    "move": "mover",
+    "select": "seleccionar",
+    "range": "seleccionar rango",
+    "open": "abrir en GitHub",
+    "copy": "copiar enlace",
+    "close": "cerrar"
+  },
+  "filters": {
+    "author": "Autor",
+    "anyone": "Cualquiera",
+    "any_agent": "Cualquier agente",
+    "you": "{{login}} (tú)",
+    "status": "Estado",
+    "any_status": "Cualquier estado",
+    "groups": "Grupos",
+    "issue": "Tarea",
+    "linked_or_not": "Vinculado o no",
+    "linked": "Vinculado a una tarea",
+    "unlinked": "Sin tarea vinculada",
+    "search_placeholder": "Título, rama, #número, tarea",
+    "search_label": "Buscar pull requests",
+    "clear": "Limpiar",
+    "group_by": "Agrupar",
+    "group_status": "Estado",
+    "group_repo": "Repo",
+    "group_none": "Ninguno",
+    "chip": "{{label}}: {{value}}"
+  },
+  "statuses": {
+    "changes": "Cambios solicitados",
+    "awaiting": "Esperando revisión",
+    "approved": "Aprobado",
+    "ready": "Listo para fusionar",
+    "ci_failing": "Checks fallando",
+    "conflicts": "Conflictos",
+    "draft": "Borrador"
+  },
+  "groups": {
+    "needs_work": "Requiere trabajo",
+    "ready_to_merge": "Listo para fusionar",
+    "in_review": "En revisión",
+    "approved": "Aprobado",
+    "drafts": "Borradores"
+  },
+  "row": {
+    "select": "Seleccionar {{title}}",
+    "draft": "Borrador",
+    "open": "Abierto",
+    "conflicts": "Conflictos",
+    "agent": "Agente",
+    "needs_you": "Te espera",
+    "no_issue": "Sin tarea",
+    "review_approved": "Aprobado",
+    "review_changes": "Cambios",
+    "review_awaiting": "Pendiente",
+    "ci_passing": "Pasan",
+    "ci_failing": "Fallan",
+    "ci_running": "En curso",
+    "ci_none": "Sin checks",
+    "reviewer_approved": "{{login}} aprobó",
+    "reviewer_changes": "{{login}} solicitó cambios",
+    "reviewer_commented": "{{login}} comentó",
+    "reviewer_requested": "{{login}}: revisión solicitada",
+    "files_one": "{{count}} archivo cambiado",
+    "files_other": "{{count}} archivos cambiados",
+    "opened": "Abierto {{time}}",
+    "updated": "Actualizado {{time}}"
+  },
+  "age": {
+    "minutes": "{{count}} min",
+    "hours": "{{count}} h",
+    "days": "{{count}} d",
+    "weeks": "{{count}} sem"
+  },
+  "actions": {
+    "open": "Abrir en GitHub",
+    "open_count": "Abrir {{count}} en GitHub",
+    "open_tabs": "Abrir en pestañas",
+    "ready_on_github": "Listo para revisión en GitHub",
+    "open_drafts_one": "Abrir {{count}} borrador en GitHub",
+    "open_drafts_other": "Abrir {{count}} borradores en GitHub",
+    "copy_link": "Copiar enlace",
+    "copy_links": "Copiar enlaces",
+    "copy_link_count_one": "Copiar {{count}} enlace",
+    "copy_link_count_other": "Copiar {{count}} enlaces",
+    "copy_slack": "Copiar como enlace de Slack",
+    "copy_slack_links": "Copiar como enlaces de Slack",
+    "copy_slack_bulk": "Copiar enlaces de Slack",
+    "copy_branch": "Copiar nombre de la rama",
+    "copy_branches": "Copiar nombres de las ramas",
+    "branches": "Ramas",
+    "copy_checkout": "Copiar gh pr checkout",
+    "select_by_author": "Seleccionar todos de {{author}}",
+    "show_only_repo": "Mostrar solo {{repo}}",
+    "show_only_author": "Mostrar solo {{author}}"
+  },
+  "toasts": {
+    "copied": "Copiado al portapapeles",
+    "copy_failed": "No se pudo copiar al portapapeles",
+    "popups_blocked_one": "El navegador bloqueó {{blocked}} de {{count}} pestaña. Permite las ventanas emergentes en este sitio para abrirlas todas.",
+    "popups_blocked_other": "El navegador bloqueó {{blocked}} de {{count}} pestañas. Permite las ventanas emergentes en este sitio para abrirlas todas."
   }
 }

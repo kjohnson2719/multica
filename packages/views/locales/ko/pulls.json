@@ -1,6 +1,21 @@
 {
   "page": {
-    "title": "풀 리퀘스트"
+    "title": "풀 리퀘스트",
+    "disabled": "이 워크스페이스에서는 풀 리퀘스트가 활성화되어 있지 않습니다",
+    "repo_scope_clear": "모든 저장소 보기",
+    "synced": "{{time}} 동기화됨",
+    "refreshing": "새로고침 중…",
+    "charts": "차트",
+    "copy_shown": "표시된 항목 복사",
+    "copy_shown_hint": "표시된 모든 PR을 Slack 링크로 복사",
+    "stale_other": "저장소 {{count}}개를 동기화하지 못했습니다. 마지막으로 확인된 결과를 표시합니다",
+    "stale_repos": "해당 저장소",
+    "dismiss": "닫기",
+    "empty_needs": "기다리고 있는 항목이 없습니다.",
+    "empty_needs_hint": "요청받은 리뷰와 내가 조치해야 할 PR이 여기에 표시됩니다.",
+    "empty_filtered": "일치하는 열린 풀 리퀘스트가 없습니다.",
+    "empty_filtered_hint": "다른 보기를 시도하거나 필터를 지우세요.",
+    "close_details": "세부 정보 닫기"
   },
   "views": {
     "needs": "내 차례",
@@ -35,5 +50,104 @@
     "toast_delete_failed": "뷰를 삭제하지 못했습니다",
     "toast_hide_failed": "저장소를 숨기지 못했습니다",
     "toast_unhide_failed": "저장소 숨김을 해제하지 못했습니다"
+  },
+  "keys": {
+    "move": "이동",
+    "select": "선택",
+    "range": "범위 선택",
+    "open": "GitHub에서 열기",
+    "copy": "링크 복사",
+    "close": "닫기"
+  },
+  "filters": {
+    "author": "작성자",
+    "anyone": "모두",
+    "any_agent": "모든 에이전트",
+    "you": "{{login}} (나)",
+    "status": "상태",
+    "any_status": "모든 상태",
+    "groups": "그룹",
+    "issue": "태스크",
+    "linked_or_not": "연결 여부 무관",
+    "linked": "태스크에 연결됨",
+    "unlinked": "연결된 태스크 없음",
+    "search_placeholder": "제목, 브랜치, #번호, 태스크",
+    "search_label": "풀 리퀘스트 검색",
+    "clear": "지우기",
+    "group_by": "그룹",
+    "group_status": "상태",
+    "group_repo": "저장소",
+    "group_none": "없음",
+    "chip": "{{label}}: {{value}}"
+  },
+  "statuses": {
+    "changes": "변경 요청됨",
+    "awaiting": "리뷰 대기",
+    "approved": "승인됨",
+    "ready": "병합 가능",
+    "ci_failing": "체크 실패",
+    "conflicts": "충돌",
+    "draft": "초안"
+  },
+  "groups": {
+    "needs_work": "수정 필요",
+    "ready_to_merge": "병합 가능",
+    "in_review": "리뷰 중",
+    "approved": "승인됨",
+    "drafts": "초안"
+  },
+  "row": {
+    "select": "{{title}} 선택",
+    "draft": "초안",
+    "open": "열림",
+    "conflicts": "충돌",
+    "agent": "에이전트",
+    "needs_you": "내 차례",
+    "no_issue": "태스크 없음",
+    "review_approved": "승인됨",
+    "review_changes": "변경 요청",
+    "review_awaiting": "대기 중",
+    "ci_passing": "통과",
+    "ci_failing": "실패",
+    "ci_running": "실행 중",
+    "ci_none": "체크 없음",
+    "reviewer_approved": "{{login}} 님이 승인함",
+    "reviewer_changes": "{{login}} 님이 변경을 요청함",
+    "reviewer_commented": "{{login}} 님이 댓글을 남김",
+    "reviewer_requested": "{{login}}: 리뷰 요청됨",
+    "files_other": "파일 {{count}}개 변경",
+    "opened": "{{time}} 생성",
+    "updated": "{{time}} 업데이트"
+  },
+  "age": {
+    "minutes": "{{count}}분",
+    "hours": "{{count}}시간",
+    "days": "{{count}}일",
+    "weeks": "{{count}}주"
+  },
+  "actions": {
+    "open": "GitHub에서 열기",
+    "open_count": "GitHub에서 {{count}}개 열기",
+    "open_tabs": "탭으로 열기",
+    "ready_on_github": "GitHub에서 리뷰 준비 완료로 표시",
+    "open_drafts_other": "GitHub에서 초안 {{count}}개 열기",
+    "copy_link": "링크 복사",
+    "copy_links": "링크 복사",
+    "copy_link_count_other": "링크 {{count}}개 복사",
+    "copy_slack": "Slack 링크로 복사",
+    "copy_slack_links": "Slack 링크로 복사",
+    "copy_slack_bulk": "Slack 링크 복사",
+    "copy_branch": "브랜치 이름 복사",
+    "copy_branches": "브랜치 이름 복사",
+    "branches": "브랜치",
+    "copy_checkout": "gh pr checkout 복사",
+    "select_by_author": "{{author}}의 PR 모두 선택",
+    "show_only_repo": "{{repo}}만 보기",
+    "show_only_author": "{{author}}만 보기"
+  },
+  "toasts": {
+    "copied": "클립보드에 복사했습니다",
+    "copy_failed": "클립보드에 복사하지 못했습니다",
+    "popups_blocked_other": "브라우저가 탭 {{count}}개 중 {{blocked}}개를 차단했습니다. 모두 열려면 이 사이트의 팝업을 허용하세요."
   }
 }

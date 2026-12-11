@@ -79,3 +79,25 @@ export function usePullsUrlState() {
 
   return { state, set, hrefFor };
 }
+
+/**
+ * The PR open in the detail pane, as `pr=<owner/repo#n>`. It lives beside the
+ * hub's view params rather than among them: view filters never write it, and
+ * a view switch drops it (see usePullsUrlState).
+ */
+export function usePullsSelectedPr(): [string | null, (key: string | null) => void] {
+  const { searchParams, replace } = useNavigation();
+  const base = useWorkspacePaths().pulls();
+  const selected = searchParams.get("pr") || null;
+  const select = useCallback(
+    (key: string | null) => {
+      const params = new URLSearchParams(searchParams);
+      if (key) params.set("pr", key);
+      else params.delete("pr");
+      const query = params.toString();
+      replace(query ? `${base}?${query}` : base);
+    },
+    [searchParams, base, replace],
+  );
+  return [selected, select];
+}

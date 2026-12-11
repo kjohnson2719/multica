@@ -1,6 +1,21 @@
 {
   "page": {
-    "title": "拉取請求"
+    "title": "拉取請求",
+    "disabled": "此工作區未啟用拉取請求",
+    "repo_scope_clear": "顯示所有儲存庫",
+    "synced": "已同步 {{time}}",
+    "refreshing": "正在重新整理…",
+    "charts": "圖表",
+    "copy_shown": "複製顯示的",
+    "copy_shown_hint": "將顯示的所有 PR 複製為 Slack 連結",
+    "stale_other": "{{count}} 個儲存庫同步失敗；顯示的是最近一次的結果",
+    "stale_repos": "哪些儲存庫",
+    "dismiss": "關閉",
+    "empty_needs": "沒有等你處理的事項。",
+    "empty_needs_hint": "請你審查的 PR，以及你自己需要跟進的 PR，會顯示在這裡。",
+    "empty_filtered": "沒有符合的開啟中拉取請求。",
+    "empty_filtered_hint": "試試其他檢視，或清除篩選條件。",
+    "close_details": "關閉詳情"
   },
   "views": {
     "needs": "待你處理",
@@ -35,5 +50,104 @@
     "toast_delete_failed": "無法刪除檢視",
     "toast_hide_failed": "無法隱藏儲存庫",
     "toast_unhide_failed": "無法取消隱藏儲存庫"
+  },
+  "keys": {
+    "move": "移動",
+    "select": "選擇",
+    "range": "範圍選擇",
+    "open": "在 GitHub 中開啟",
+    "copy": "複製連結",
+    "close": "關閉"
+  },
+  "filters": {
+    "author": "作者",
+    "anyone": "任何人",
+    "any_agent": "任意智慧體",
+    "you": "{{login}}（你）",
+    "status": "狀態",
+    "any_status": "任意狀態",
+    "groups": "分組",
+    "issue": "任務",
+    "linked_or_not": "不限關聯",
+    "linked": "已關聯任務",
+    "unlinked": "無關聯任務",
+    "search_placeholder": "標題、分支、#編號、任務",
+    "search_label": "搜尋拉取請求",
+    "clear": "清除",
+    "group_by": "分組",
+    "group_status": "狀態",
+    "group_repo": "儲存庫",
+    "group_none": "無",
+    "chip": "{{label}}：{{value}}"
+  },
+  "statuses": {
+    "changes": "需要修改",
+    "awaiting": "等待審查",
+    "approved": "已核准",
+    "ready": "可合併",
+    "ci_failing": "檢查失敗",
+    "conflicts": "有衝突",
+    "draft": "草稿"
+  },
+  "groups": {
+    "needs_work": "需要處理",
+    "ready_to_merge": "可合併",
+    "in_review": "審查中",
+    "approved": "已核准",
+    "drafts": "草稿"
+  },
+  "row": {
+    "select": "選擇 {{title}}",
+    "draft": "草稿",
+    "open": "開啟",
+    "conflicts": "有衝突",
+    "agent": "智慧體",
+    "needs_you": "待你處理",
+    "no_issue": "無任務",
+    "review_approved": "已核准",
+    "review_changes": "需修改",
+    "review_awaiting": "等待中",
+    "ci_passing": "通過",
+    "ci_failing": "失敗",
+    "ci_running": "執行中",
+    "ci_none": "無檢查",
+    "reviewer_approved": "{{login}} 已核准",
+    "reviewer_changes": "{{login}} 要求修改",
+    "reviewer_commented": "{{login}} 已留言",
+    "reviewer_requested": "{{login}}：已請求審查",
+    "files_other": "變更了 {{count}} 個檔案",
+    "opened": "建立於 {{time}}",
+    "updated": "更新於 {{time}}"
+  },
+  "age": {
+    "minutes": "{{count}} 分鐘",
+    "hours": "{{count}} 小時",
+    "days": "{{count}} 天",
+    "weeks": "{{count}} 週"
+  },
+  "actions": {
+    "open": "在 GitHub 中開啟",
+    "open_count": "在 GitHub 中開啟 {{count}} 個",
+    "open_tabs": "在分頁中開啟",
+    "ready_on_github": "在 GitHub 上標記為可審查",
+    "open_drafts_other": "在 GitHub 上開啟 {{count}} 個草稿",
+    "copy_link": "複製連結",
+    "copy_links": "複製連結",
+    "copy_link_count_other": "複製 {{count}} 個連結",
+    "copy_slack": "複製為 Slack 連結",
+    "copy_slack_links": "複製為 Slack 連結",
+    "copy_slack_bulk": "複製 Slack 連結",
+    "copy_branch": "複製分支名稱",
+    "copy_branches": "複製分支名稱",
+    "branches": "分支",
+    "copy_checkout": "複製 gh pr checkout",
+    "select_by_author": "選擇 {{author}} 的全部 PR",
+    "show_only_repo": "只看 {{repo}}",
+    "show_only_author": "只看 {{author}}"
+  },
+  "toasts": {
+    "copied": "已複製到剪貼簿",
+    "copy_failed": "無法複製到剪貼簿",
+    "popups_blocked_other": "瀏覽器封鎖了 {{count}} 個分頁中的 {{blocked}} 個。允許此網站的彈出式視窗即可全部開啟。"
   }
 }

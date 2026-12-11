@@ -1,6 +1,22 @@
 {
   "page": {
-    "title": "Pull requests"
+    "title": "Pull requests",
+    "disabled": "Pull requests aren't enabled in this workspace",
+    "repo_scope_clear": "Show all repos",
+    "synced": "Synced {{time}}",
+    "refreshing": "Refreshing…",
+    "charts": "Charts",
+    "copy_shown": "Copy shown",
+    "copy_shown_hint": "Copy every shown PR as Slack links",
+    "stale_one": "{{count}} repo couldn't sync; showing last known results",
+    "stale_other": "{{count}} repos couldn't sync; showing last known results",
+    "stale_repos": "Which repos",
+    "dismiss": "Dismiss",
+    "empty_needs": "Nothing is waiting on you.",
+    "empty_needs_hint": "Reviews you're asked for and your own PRs that need a move show up here.",
+    "empty_filtered": "No open pull requests match.",
+    "empty_filtered_hint": "Try another view, or clear the filters.",
+    "close_details": "Close details"
   },
   "views": {
     "needs": "Needs you",
@@ -35,5 +51,108 @@
     "toast_delete_failed": "Could not delete the view",
     "toast_hide_failed": "Could not hide the repo",
     "toast_unhide_failed": "Could not unhide the repo"
+  },
+  "keys": {
+    "move": "move",
+    "select": "select",
+    "range": "click range",
+    "open": "open in GitHub",
+    "copy": "copy link",
+    "close": "close"
+  },
+  "filters": {
+    "author": "Author",
+    "anyone": "Anyone",
+    "any_agent": "Any agent",
+    "you": "{{login}} (you)",
+    "status": "Status",
+    "any_status": "Any status",
+    "groups": "Groups",
+    "issue": "Issue",
+    "linked_or_not": "Linked or not",
+    "linked": "Linked to an issue",
+    "unlinked": "No linked issue",
+    "search_placeholder": "Title, branch, #number, issue",
+    "search_label": "Search pull requests",
+    "clear": "Clear",
+    "group_by": "Group",
+    "group_status": "Status",
+    "group_repo": "Repo",
+    "group_none": "None",
+    "chip": "{{label}}: {{value}}"
+  },
+  "statuses": {
+    "changes": "Changes requested",
+    "awaiting": "Awaiting review",
+    "approved": "Approved",
+    "ready": "Ready to merge",
+    "ci_failing": "Checks failing",
+    "conflicts": "Conflicts",
+    "draft": "Draft"
+  },
+  "groups": {
+    "needs_work": "Needs work",
+    "ready_to_merge": "Ready to merge",
+    "in_review": "In review",
+    "approved": "Approved",
+    "drafts": "Drafts"
+  },
+  "row": {
+    "select": "Select {{title}}",
+    "draft": "Draft",
+    "open": "Open",
+    "conflicts": "Conflicts",
+    "agent": "Agent",
+    "needs_you": "Needs you",
+    "no_issue": "No issue",
+    "review_approved": "Approved",
+    "review_changes": "Changes",
+    "review_awaiting": "Awaiting",
+    "ci_passing": "Passing",
+    "ci_failing": "Failing",
+    "ci_running": "Running",
+    "ci_none": "No checks",
+    "reviewer_approved": "{{login}} approved",
+    "reviewer_changes": "{{login}} requested changes",
+    "reviewer_commented": "{{login}} commented",
+    "reviewer_requested": "{{login}}: review requested",
+    "files_one": "{{count}} file changed",
+    "files_other": "{{count}} files changed",
+    "opened": "Opened {{time}}",
+    "updated": "Updated {{time}}"
+  },
+  "age": {
+    "minutes": "{{count}}m",
+    "hours": "{{count}}h",
+    "days": "{{count}}d",
+    "weeks": "{{count}}w"
+  },
+  "actions": {
+    "open": "Open in GitHub",
+    "open_count": "Open {{count}} in GitHub",
+    "open_tabs": "Open in tabs",
+    "ready_on_github": "Ready for review on GitHub",
+    "open_drafts_one": "Open {{count}} draft on GitHub",
+    "open_drafts_other": "Open {{count}} drafts on GitHub",
+    "copy_link": "Copy link",
+    "copy_links": "Copy links",
+    "copy_link_count_one": "Copy {{count}} link",
+    "copy_link_count_other": "Copy {{count}} links",
+    "copy_slack": "Copy as Slack link",
+    "copy_slack_links": "Copy as Slack links",
+    "copy_slack_bulk": "Copy Slack links",
+    "copy_branch": "Copy branch name",
+    "copy_branches": "Copy branch names",
+    "branches": "Branches",
+    "copy_checkout": "Copy gh pr checkout",
+    "select_by_author": "Select all by {{author}}",
+    "show_only_repo": "Show only {{repo}}",
+    "show_only_author": "Show only {{author}}"
+  },
+  "toasts": {
+    "copied": "Copied to the clipboard",
+    "copy_failed": "Couldn't copy to the clipboard",
+    "popups_blocked_one": "The browser blocked {{blocked}} of {{count}} tab. Allow pop-ups for this site to open them all.",
+    "popups_blocked_other": "The browser blocked {{blocked}} of {{count}} tabs. Allow pop-ups for this site to open them all."
   }
 }

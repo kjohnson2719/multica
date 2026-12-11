@@ -1,6 +1,21 @@
 {
   "page": {
-    "title": "拉取请求"
+    "title": "拉取请求",
+    "disabled": "此工作区未启用拉取请求",
+    "repo_scope_clear": "显示所有仓库",
+    "synced": "已同步 {{time}}",
+    "refreshing": "正在刷新…",
+    "charts": "图表",
+    "copy_shown": "复制显示的",
+    "copy_shown_hint": "将显示的所有 PR 复制为 Slack 链接",
+    "stale_other": "{{count}} 个仓库同步失败；显示的是最近一次的结果",
+    "stale_repos": "哪些仓库",
+    "dismiss": "关闭",
+    "empty_needs": "没有等你处理的事项。",
+    "empty_needs_hint": "请你审查的 PR，以及你自己需要跟进的 PR，会显示在这里。",
+    "empty_filtered": "没有匹配的打开的拉取请求。",
+    "empty_filtered_hint": "试试其他视图，或清除筛选条件。",
+    "close_details": "关闭详情"
   },
   "views": {
     "needs": "待你处理",
@@ -35,5 +50,104 @@
     "toast_delete_failed": "无法删除视图",
     "toast_hide_failed": "无法隐藏仓库",
     "toast_unhide_failed": "无法取消隐藏仓库"
+  },
+  "keys": {
+    "move": "移动",
+    "select": "选择",
+    "range": "范围选择",
+    "open": "在 GitHub 中打开",
+    "copy": "复制链接",
+    "close": "关闭"
+  },
+  "filters": {
+    "author": "作者",
+    "anyone": "任何人",
+    "any_agent": "任意智能体",
+    "you": "{{login}}（你）",
+    "status": "状态",
+    "any_status": "任意状态",
+    "groups": "分组",
+    "issue": "任务",
+    "linked_or_not": "不限关联",
+    "linked": "已关联任务",
+    "unlinked": "无关联任务",
+    "search_placeholder": "标题、分支、#编号、任务",
+    "search_label": "搜索拉取请求",
+    "clear": "清除",
+    "group_by": "分组",
+    "group_status": "状态",
+    "group_repo": "仓库",
+    "group_none": "无",
+    "chip": "{{label}}：{{value}}"
+  },
+  "statuses": {
+    "changes": "需要修改",
+    "awaiting": "等待审查",
+    "approved": "已批准",
+    "ready": "可合并",
+    "ci_failing": "检查失败",
+    "conflicts": "有冲突",
+    "draft": "草稿"
+  },
+  "groups": {
+    "needs_work": "需要处理",
+    "ready_to_merge": "可合并",
+    "in_review": "审查中",
+    "approved": "已批准",
+    "drafts": "草稿"
+  },
+  "row": {
+    "select": "选择 {{title}}",
+    "draft": "草稿",
+    "open": "打开",
+    "conflicts": "有冲突",
+    "agent": "智能体",
+    "needs_you": "待你处理",
+    "no_issue": "无任务",
+    "review_approved": "已批准",
+    "review_changes": "需修改",
+    "review_awaiting": "等待中",
+    "ci_passing": "通过",
+    "ci_failing": "失败",
+    "ci_running": "运行中",
+    "ci_none": "无检查",
+    "reviewer_approved": "{{login}} 已批准",
+    "reviewer_changes": "{{login}} 要求修改",
+    "reviewer_commented": "{{login}} 已评论",
+    "reviewer_requested": "{{login}}：已请求审查",
+    "files_other": "更改了 {{count}} 个文件",
+    "opened": "创建于 {{time}}",
+    "updated": "更新于 {{time}}"
+  },
+  "age": {
+    "minutes": "{{count}} 分钟",
+    "hours": "{{count}} 小时",
+    "days": "{{count}} 天",
+    "weeks": "{{count}} 周"
+  },
+  "actions": {
+    "open": "在 GitHub 中打开",
+    "open_count": "在 GitHub 中打开 {{count}} 个",
+    "open_tabs": "在标签页中打开",
+    "ready_on_github": "在 GitHub 上标记为可审查",
+    "open_drafts_other": "在 GitHub 上打开 {{count}} 个草稿",
+    "copy_link": "复制链接",
+    "copy_links": "复制链接",
+    "copy_link_count_other": "复制 {{count}} 个链接",
+    "copy_slack": "复制为 Slack 链接",
+    "copy_slack_links": "复制为 Slack 链接",
+    "copy_slack_bulk": "复制 Slack 链接",
+    "copy_branch": "复制分支名",
+    "copy_branches": "复制分支名",
+    "branches": "分支",
+    "copy_checkout": "复制 gh pr checkout",
+    "select_by_author": "选择 {{author}} 的全部 PR",
+    "show_only_repo": "只看 {{repo}}",
+    "show_only_author": "只看 {{author}}"
+  },
+  "toasts": {
+    "copied": "已复制到剪贴板",
+    "copy_failed": "无法复制到剪贴板",
+    "popups_blocked_other": "浏览器拦截了 {{count}} 个标签页中的 {{blocked}} 个。允许此网站弹出窗口即可全部打开。"
   }
 }

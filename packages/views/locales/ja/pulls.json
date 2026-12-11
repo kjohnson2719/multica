@@ -1,6 +1,21 @@
 {
   "page": {
-    "title": "プルリクエスト"
+    "title": "プルリクエスト",
+    "disabled": "このワークスペースではプルリクエストが有効になっていません",
+    "repo_scope_clear": "すべてのリポジトリを表示",
+    "synced": "{{time}}に同期",
+    "refreshing": "更新中…",
+    "charts": "チャート",
+    "copy_shown": "表示中をコピー",
+    "copy_shown_hint": "表示中のすべての PR を Slack 用リンクとしてコピー",
+    "stale_other": "{{count}} 件のリポジトリを同期できませんでした。最後に取得した結果を表示しています",
+    "stale_repos": "対象のリポジトリ",
+    "dismiss": "閉じる",
+    "empty_needs": "対応待ちのものはありません。",
+    "empty_needs_hint": "依頼されたレビューと、対応が必要な自分の PR がここに表示されます。",
+    "empty_filtered": "条件に一致するオープンなプルリクエストはありません。",
+    "empty_filtered_hint": "別のビューを試すか、フィルターをクリアしてください。",
+    "close_details": "詳細を閉じる"
   },
   "views": {
     "needs": "要対応",
@@ -35,5 +50,104 @@
     "toast_delete_failed": "ビューを削除できませんでした",
     "toast_hide_failed": "リポジトリを非表示にできませんでした",
     "toast_unhide_failed": "リポジトリを再表示できませんでした"
+  },
+  "keys": {
+    "move": "移動",
+    "select": "選択",
+    "range": "範囲選択",
+    "open": "GitHub で開く",
+    "copy": "リンクをコピー",
+    "close": "閉じる"
+  },
+  "filters": {
+    "author": "作成者",
+    "anyone": "すべて",
+    "any_agent": "すべてのエージェント",
+    "you": "{{login}}（自分）",
+    "status": "ステータス",
+    "any_status": "すべてのステータス",
+    "groups": "グループ",
+    "issue": "タスク",
+    "linked_or_not": "リンクの有無を問わない",
+    "linked": "タスクにリンク済み",
+    "unlinked": "リンクされたタスクなし",
+    "search_placeholder": "タイトル、ブランチ、#番号、タスク",
+    "search_label": "プルリクエストを検索",
+    "clear": "クリア",
+    "group_by": "グループ",
+    "group_status": "ステータス",
+    "group_repo": "リポジトリ",
+    "group_none": "なし",
+    "chip": "{{label}}：{{value}}"
+  },
+  "statuses": {
+    "changes": "変更リクエスト",
+    "awaiting": "レビュー待ち",
+    "approved": "承認済み",
+    "ready": "マージ可能",
+    "ci_failing": "チェック失敗",
+    "conflicts": "コンフリクト",
+    "draft": "ドラフト"
+  },
+  "groups": {
+    "needs_work": "要修正",
+    "ready_to_merge": "マージ可能",
+    "in_review": "レビュー中",
+    "approved": "承認済み",
+    "drafts": "ドラフト"
+  },
+  "row": {
+    "select": "{{title}} を選択",
+    "draft": "ドラフト",
+    "open": "オープン",
+    "conflicts": "コンフリクト",
+    "agent": "エージェント",
+    "needs_you": "要対応",
+    "no_issue": "タスクなし",
+    "review_approved": "承認済み",
+    "review_changes": "変更依頼",
+    "review_awaiting": "待機中",
+    "ci_passing": "成功",
+    "ci_failing": "失敗",
+    "ci_running": "実行中",
+    "ci_none": "チェックなし",
+    "reviewer_approved": "{{login}} が承認",
+    "reviewer_changes": "{{login}} が変更をリクエスト",
+    "reviewer_commented": "{{login}} がコメント",
+    "reviewer_requested": "{{login}}：レビュー依頼中",
+    "files_other": "{{count}} ファイル変更",
+    "opened": "{{time}}に作成",
+    "updated": "{{time}}に更新"
+  },
+  "age": {
+    "minutes": "{{count}}分",
+    "hours": "{{count}}時間",
+    "days": "{{count}}日",
+    "weeks": "{{count}}週"
+  },
+  "actions": {
+    "open": "GitHub で開く",
+    "open_count": "{{count}} 件を GitHub で開く",
+    "open_tabs": "タブで開く",
+    "ready_on_github": "GitHub でレビュー可能にする",
+    "open_drafts_other": "{{count}} 件のドラフトを GitHub で開く",
+    "copy_link": "リンクをコピー",
+    "copy_links": "リンクをコピー",
+    "copy_link_count_other": "{{count}} 件のリンクをコピー",
+    "copy_slack": "Slack 用リンクとしてコピー",
+    "copy_slack_links": "Slack 用リンクとしてコピー",
+    "copy_slack_bulk": "Slack 用リンクをコピー",
+    "copy_branch": "ブランチ名をコピー",
+    "copy_branches": "ブランチ名をコピー",
+    "branches": "ブランチ",
+    "copy_checkout": "gh pr checkout をコピー",
+    "select_by_author": "{{author}} の PR をすべて選択",
+    "show_only_repo": "{{repo}} のみ表示",
+    "show_only_author": "{{author}} のみ表示"
+  },
+  "toasts": {
+    "copied": "クリップボードにコピーしました",
+    "copy_failed": "クリップボードにコピーできませんでした",
+    "popups_blocked_other": "ブラウザが {{count}} 個中 {{blocked}} 個のタブをブロックしました。すべて開くには、このサイトのポップアップを許可してください。"
   }
 }
