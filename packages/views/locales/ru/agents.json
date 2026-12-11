@@ -957,6 +957,7 @@
       "runtime_left_pool": "машина вышла из пула",
       "runtime_deleted": "среда выполнения удалена",
       "agent_tool_changed": "изменился CLI агента",
+      "pool_originator_changed": "запуск теперь принадлежит другому участнику",
       "other": "перераспределён"
     },
     "details_provider": "Провайдер",
@@ -1084,6 +1085,7 @@
       "queued_expired": "Истёк срок ожидания в очереди",
       "runtime_offline": "Демон не в сети",
       "runtime_reconnect_timeout": "Демон не переподключился вовремя",
+      "agent_pool_no_machine": "Ни одна машина пула не смогла запустить CLI этого агента",
       "runtime_recovery": "Демон перезапущен",
       "runtime_access_revoked": "Доступ к среде выполнения отозван",
       "timeout": "Истекло время выполнения запуска",

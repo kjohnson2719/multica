@@ -907,6 +907,7 @@
       "runtime_left_pool": "la machine a quitté le pool",
       "runtime_deleted": "le runtime a été supprimé",
       "agent_tool_changed": "la CLI de l'agent a changé",
+      "pool_originator_changed": "l'exécution appartient désormais à un autre membre",
       "other": "rééquilibrée"
     },
     "details_provider": "Fournisseur",
@@ -1024,6 +1025,7 @@
       "queued_expired": "Délai d'attente dans la file expiré",
       "runtime_offline": "Daemon hors ligne",
       "runtime_reconnect_timeout": "Le démon ne s'est pas reconnecté à temps",
+      "agent_pool_no_machine": "Aucune machine du pool n'a pu exécuter la CLI de cet agent",
       "runtime_recovery": "Daemon redémarré",
       "runtime_access_revoked": "Accès au runtime révoqué",
       "timeout": "Délai d'exécution dépassé",

@@ -295,6 +295,8 @@ function movedReasonLabel(reason: string | undefined, t: AgentsT): string {
       return t(($) => $.transcript.details_moved_reason.runtime_deleted);
     case "agent_tool_changed":
       return t(($) => $.transcript.details_moved_reason.agent_tool_changed);
+    case "pool_originator_changed":
+      return t(($) => $.transcript.details_moved_reason.pool_originator_changed);
     default:
       return t(($) => $.transcript.details_moved_reason.other);
   }

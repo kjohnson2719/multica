@@ -2943,6 +2943,17 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError, "failed to update agent placement")
 				return
 			}
+			// Bound -> pooled: runs queued while bound carry no placement.
+			// Stamp one so they are judged like any pooled run (a NULL
+			// placement would read as team-only and strand them when only
+			// personal machines can run them).
+			if targetPooled && locked.PlacementMode != agentPlacementPooled {
+				if _, err := updateQueries.StampPooledSwitchTaskPlacements(r.Context(), existing.ID); err != nil {
+					slog.Warn("update agent: stamp pooled placements failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
+					writeError(w, http.StatusInternalServerError, "failed to update agent placement")
+					return
+				}
+			}
 		}
 		if req.RuntimeID != nil && locked.RuntimeID != runtime.ID {
 			reassignment, err := updateQueries.ReassignPendingAgentTasksToRuntime(r.Context(), db.ReassignPendingAgentTasksToRuntimeParams{

@@ -12,6 +12,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -208,6 +209,74 @@ func TestUpdateBoundToPooledClearsRuntimeKeepsQueued(t *testing.T) {
 	patchAgent(t, agentID, map[string]any{"pool_provider": "codex"}).Want(http.StatusOK)
 	if got := readAgentPlacement(t, agentID); got != (agentPlacementRow{mode: "pooled", provider: "codex"}) {
 		t.Fatalf("stored placement = %+v, want pooled/codex", got)
+	}
+}
+
+// Runs queued while the agent was bound get a placement at the switch, so a
+// human's own run stays eligible for that human's personal machine instead of
+// reading as team-only (NULL placement) and stranding when only personal
+// machines can run the agent.
+func TestUpdateBoundToPooledStampsQueuedPlacement(t *testing.T) {
+	requireHandlerDB(t)
+	withFeatureFlag(t, testHandler, featureflags.AgentPoolsV1, true)
+	laptop := poolMachine(t, "Bound to pooled laptop", "claude", "personal", testUserID, "online")
+	agentID := dbfx.Agent(t, "Bound to pooled stamp "+uuid.NewString(), laptop, testutil.Cols{"runtime_mode": "local"})
+	task := func(status, source, evidence string) string {
+		cols := testutil.Cols{
+			"runtime_id": laptop, "issue_id": dbfx.Issue(t, "bound era "+source+" "+evidence), "status": status,
+			"originator_user_id": testUserID, "accountable_user_id": testUserID, "originator_source": source,
+		}
+		if evidence != "" {
+			cols["trigger_evidence_kind"] = evidence
+		}
+		if status == "deferred" {
+			cols["fire_at"] = testutil.Raw("now() + interval '1 hour'")
+		}
+		return dbfx.Task(t, agentID, cols)
+	}
+	comment := task("queued", "direct_human", "comment")
+	chat := task("deferred", "direct_human", "chat")
+	creatorFallback := task("queued", "direct_human", "issue_assignment")
+	delegated := task("queued", "delegation", "comment")
+	running := task("running", "direct_human", "comment")
+
+	patchAgent(t, agentID, map[string]any{"placement_mode": "pooled", "pool_provider": "claude"}).Want(http.StatusOK)
+
+	read := func(taskID string) (status, rule, placedAt, poolOriginator string, hasPlacement bool) {
+		t.Helper()
+		dbfx.QueryRow(t, `SELECT status, placement IS NOT NULL, COALESCE(placement->>'rule', ''),
+			COALESCE(placement->>'placed_at', ''), COALESCE(placement->>'pool_originator', '')
+			FROM agent_task_queue WHERE id = $1`, taskID).Scan(&status, &hasPlacement, &rule, &placedAt, &poolOriginator)
+		return
+	}
+	for _, tc := range []struct {
+		name, taskID, wantStatus, wantOriginator string
+	}{
+		{"member comment", comment, "queued", testUserID},
+		{"chat (deferred)", chat, "deferred", testUserID},
+		{"issue-creator fallback", creatorFallback, "queued", ""},
+		{"delegation", delegated, "queued", ""},
+	} {
+		status, rule, placedAt, originator, has := read(tc.taskID)
+		if !has || rule != "team" || placedAt == "" {
+			t.Errorf("%s: placement has=%v rule=%q placed_at=%q, want a team placement stamped now", tc.name, has, rule, placedAt)
+		}
+		if status != tc.wantStatus {
+			t.Errorf("%s: status = %q, want %q", tc.name, status, tc.wantStatus)
+		}
+		if originator != tc.wantOriginator {
+			t.Errorf("%s: pool_originator = %q, want %q", tc.name, originator, tc.wantOriginator)
+		}
+	}
+	if _, _, _, _, has := read(running); has {
+		t.Error("a running task gained a placement")
+	}
+	// The human's own run may still use their laptop.
+	eligible, err := testHandler.Queries.IsPoolRuntimeEligible(context.Background(), db.IsPoolRuntimeEligibleParams{
+		AgentID: parseUUID(agentID), RuntimeID: parseUUID(laptop), OriginatorUserID: parseUUID(testUserID),
+	})
+	if err != nil || !eligible {
+		t.Fatalf("laptop eligible for the member's own run = %v, %v; want true", eligible, err)
 	}
 }
 

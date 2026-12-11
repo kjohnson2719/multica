@@ -907,6 +907,7 @@
       "runtime_left_pool": "machine left the pool",
       "runtime_deleted": "runtime was deleted",
       "agent_tool_changed": "agent's CLI changed",
+      "pool_originator_changed": "the run now belongs to another member",
       "other": "rebalanced"
     },
     "details_provider": "Provider",
@@ -1024,6 +1025,7 @@
       "queued_expired": "Expired in queue",
       "runtime_offline": "Daemon offline",
       "runtime_reconnect_timeout": "Daemon did not reconnect in time",
+      "agent_pool_no_machine": "No machine in the pool could run this agent's CLI",
       "runtime_recovery": "Daemon restarted",
       "runtime_access_revoked": "Runtime access revoked",
       "timeout": "Run timed out",

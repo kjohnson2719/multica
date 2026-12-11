@@ -907,6 +907,7 @@
       "runtime_left_pool": "a máquina saiu do pool",
       "runtime_deleted": "o runtime foi excluído",
       "agent_tool_changed": "a CLI do agente mudou",
+      "pool_originator_changed": "a execução agora pertence a outro membro",
       "other": "redistribuída"
     },
     "details_provider": "Provedor",
@@ -1024,6 +1025,7 @@
       "queued_expired": "Expirou na fila",
       "runtime_offline": "Daemon offline",
       "runtime_reconnect_timeout": "O daemon não reconectou a tempo",
+      "agent_pool_no_machine": "Nenhuma máquina do pool pôde executar a CLI deste agente",
       "runtime_recovery": "Daemon reiniciado",
       "runtime_access_revoked": "Acesso ao runtime revogado",
       "timeout": "Tempo limite da execução excedido",

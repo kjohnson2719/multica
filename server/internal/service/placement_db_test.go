@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/testutil"
@@ -228,6 +229,150 @@ func TestPlacePooledTaskProjectLocalDirectoryRestricts(t *testing.T) {
 	if err != nil || len(none) != 0 {
 		t.Fatalf("no-project issue daemon ids = %v, %v; want none", none, err)
 	}
+}
+
+// The agent is at its per-machine cap on A, the issue's machine and the less
+// loaded one by ratio; a claim there would refuse the run, so it goes to B.
+func TestPlacePooledTaskSkipsMachineWhereAgentIsAtCap(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	a := p.poolRuntime(t, "machine a", "capa")
+	b := p.poolRuntime(t, "machine b", "capb", testutil.Cols{"daemon_max_concurrent_tasks": 2})
+	agentID := p.fx.Agent(t, "pooled cap placement", "", testutil.Cols{
+		"placement_mode": "pooled", "pool_provider": "claude", "max_concurrent_tasks": 1,
+	})
+	other := p.pooledAgent(t, "pooled cap other")
+	issueID := p.fx.Issue(t, "cap placement issue")
+	// The issue last ran on A (another agent's run, so A is not this agent's
+	// home runtime).
+	p.fx.Task(t, other, testutil.Cols{"runtime_id": a, "issue_id": issueID, "status": "completed",
+		"first_dispatched_at": testutil.Raw("now() - interval '1 hour'")})
+	// The agent runs on A: load 1/20. B runs someone else's task: load 1/2.
+	p.fx.Task(t, agentID, testutil.Cols{"runtime_id": a, "status": "running"})
+	p.fx.Task(t, other, testutil.Cols{"runtime_id": b, "status": "running"})
+
+	d, err := p.svc.placePooledTask(ctx, p.q, p.agentRow(t, agentID), PlacementScope{IssueID: util.MustParseUUID(issueID)})
+	if err != nil {
+		t.Fatalf("placePooledTask: %v", err)
+	}
+	if util.UUIDToString(d.RuntimeID) != b || d.Rule != PlacementTeam {
+		t.Fatalf("placed on %s/%s, want machine b %s (team): the agent is at its cap on a %s", util.UUIDToString(d.RuntimeID), d.Rule, b, a)
+	}
+}
+
+func TestChoosePlacementCapsMatchClaim(t *testing.T) {
+	rt := func(n int) pgtype.UUID {
+		return util.MustParseUUID(fmt.Sprintf("00000000-0000-0000-0000-%012d", n))
+	}
+	lowLoad := PoolCandidate{RuntimeID: rt(1), DaemonID: "low", PoolRole: "team", Online: true, MachineCapacity: 20}
+	highLoad := PoolCandidate{RuntimeID: rt(2), DaemonID: "high", PoolRole: "team", Online: true, MachineActive: 1, MachineCapacity: 2}
+	place := func(in PlacementInput) PlacementDecision {
+		t.Helper()
+		d, err := choosePlacement(in)
+		if err != nil {
+			t.Fatalf("choosePlacement: %v", err)
+		}
+		return d
+	}
+
+	// Baseline: the lower load ratio wins.
+	if d := place(PlacementInput{Candidates: []PoolCandidate{lowLoad, highLoad}, AgentCapacity: 1}); d.RuntimeID != lowLoad.RuntimeID {
+		t.Fatalf("baseline chose %s, want the low-load machine", util.UUIDToString(d.RuntimeID))
+	}
+	// The agent at its per-machine cap on the low-load machine.
+	agentCapped := lowLoad
+	agentCapped.AgentMachineActive = 1
+	if d := place(PlacementInput{Candidates: []PoolCandidate{agentCapped, highLoad}, AgentCapacity: 1}); d.RuntimeID != highLoad.RuntimeID {
+		t.Fatalf("agent at cap: chose %s, want the other machine", util.UUIDToString(d.RuntimeID))
+	}
+	// The low-load runtime at its own max_concurrent_tasks.
+	runtimeCapped := lowLoad
+	runtimeCapped.RuntimeActive, runtimeCapped.RuntimeCapacity = 2, 2
+	if d := place(PlacementInput{Candidates: []PoolCandidate{runtimeCapped, highLoad}, AgentCapacity: 5}); d.RuntimeID != highLoad.RuntimeID {
+		t.Fatalf("runtime at cap: chose %s, want the other machine", util.UUIDToString(d.RuntimeID))
+	}
+	// Every machine full for the agent: fall back to the least loaded.
+	fullHigh := highLoad
+	fullHigh.MachineActive = 2
+	if d := place(PlacementInput{Candidates: []PoolCandidate{agentCapped, fullHigh}, AgentCapacity: 1}); d.RuntimeID != agentCapped.RuntimeID {
+		t.Fatalf("all full: chose %s, want the least loaded", util.UUIDToString(d.RuntimeID))
+	}
+	// The issue machine counts queued work: active+queued at capacity skips it.
+	issue := PoolCandidate{RuntimeID: rt(3), DaemonID: "issue", PoolRole: "team", Online: true, MachineActive: 1, MachineQueued: 1, MachineCapacity: 2}
+	if d := place(PlacementInput{Candidates: []PoolCandidate{issue, lowLoad}, IssueDaemonID: "issue", AgentCapacity: 5}); d.Rule == PlacementIssueMachine {
+		t.Fatal("issue machine with active+queued at capacity was chosen by the issue rule")
+	}
+	issue.MachineQueued = 0
+	if d := place(PlacementInput{Candidates: []PoolCandidate{issue, lowLoad}, IssueDaemonID: "issue", AgentCapacity: 5}); d.Rule != PlacementIssueMachine {
+		t.Fatalf("issue machine with a free slot: rule %s, want issue_machine", d.Rule)
+	}
+	// ... and not when the agent is at its cap there.
+	issue.AgentMachineActive = 5
+	if d := place(PlacementInput{Candidates: []PoolCandidate{issue, lowLoad}, IssueDaemonID: "issue", AgentCapacity: 5}); d.Rule == PlacementIssueMachine {
+		t.Fatal("issue machine chosen while the agent is at its cap there")
+	}
+	// RequireFreeSlot (a busy move) skips machines full for the agent.
+	if _, err := choosePlacement(PlacementInput{Candidates: []PoolCandidate{agentCapped}, AgentCapacity: 1, RequireFreeSlot: true}); err != ErrNoPoolMachine {
+		t.Fatalf("RequireFreeSlot with the agent at cap: err = %v, want ErrNoPoolMachine", err)
+	}
+}
+
+// A retry whose parent failed for another reason while its runtime is offline
+// now leaves that machine (fresh session) instead of pinning to the dead home.
+func TestPlaceRetryLeavesOfflineParentRuntime(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	dead := p.poolRuntime(t, "dead home", "deadhome", offlineSince(5*time.Minute))
+	alive := p.poolRuntime(t, "alive server", "alivesrv")
+	agentID := p.pooledAgent(t, "pooled offline-parent retry agent")
+	issueID := p.fx.Issue(t, "offline parent retry issue")
+	parentID := p.fx.Task(t, agentID, testutil.Cols{
+		"runtime_id": dead, "issue_id": issueID, "status": "failed", "failure_reason": "timeout",
+		"first_dispatched_at": testutil.Raw("now() - interval '10 minutes'"),
+	})
+	parent, err := p.q.GetAgentTask(ctx, util.MustParseUUID(parentID))
+	if err != nil {
+		t.Fatalf("load parent: %v", err)
+	}
+	runtimeID, d, err := p.svc.placeRetryTask(ctx, p.q, parent, "timeout")
+	if err != nil || d == nil {
+		t.Fatalf("placeRetryTask: %v, %v", d, err)
+	}
+	if util.UUIDToString(runtimeID) != alive || d.Rule == PlacementHomeRuntime {
+		t.Fatalf("retry placed on %s/%s, want %s away from the offline home %s", util.UUIDToString(runtimeID), d.Rule, alive, dead)
+	}
+
+	// With the parent's runtime online, the home runtime still wins.
+	p.fx.Exec(t, `UPDATE agent_runtime SET status = 'online', last_seen_at = now() WHERE id = $1`, dead)
+	runtimeID, d, err = p.svc.placeRetryTask(ctx, p.q, parent, "timeout")
+	if err != nil || util.UUIDToString(runtimeID) != dead || d.Rule != PlacementHomeRuntime {
+		t.Fatalf("online parent runtime: placed %s/%v (%v), want home %s", util.UUIDToString(runtimeID), d, err, dead)
+	}
+}
+
+// With nothing online, a run parks on an offline machine it may use: a team
+// runtime, never another member's personal machine, even one seen more
+// recently.
+func TestPooledParkingNeverUsesOtherUsersPersonalMachine(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	other := p.otherMember(t, "parking-other")
+	team := p.poolRuntime(t, "offline team server", "parkteam", offlineSince(time.Hour))
+	theirs := p.poolRuntime(t, "their offline laptop", "parktheirs", testutil.Cols{
+		"pool_role": "personal", "owner_id": other, "status": "offline",
+		"last_seen_at": testutil.Raw("now() - interval '1 minute'"),
+	})
+	agentID := p.pooledAgent(t, "pooled parking agent")
+	issueID := p.fx.Issue(t, "parking issue", testutil.Cols{"assignee_type": "agent", "assignee_id": agentID})
+
+	task, err := p.svc.EnqueueTaskForIssueByActor(ctx, p.issueRow(t, issueID), util.MustParseUUID(p.userID))
+	if err != nil {
+		t.Fatalf("EnqueueTaskForIssueByActor: %v", err)
+	}
+	if got := util.UUIDToString(task.RuntimeID); got == theirs {
+		t.Fatalf("run parked on another member's personal machine %s", theirs)
+	}
+	p.assertPlaced(t, task.ID, team, PlacementParked)
 }
 
 func TestRecordPlacement(t *testing.T) {

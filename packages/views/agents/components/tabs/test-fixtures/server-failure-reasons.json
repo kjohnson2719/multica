@@ -3,6 +3,7 @@
   "runtime_offline",
   "runtime_access_revoked",
   "runtime_reconnect_timeout",
+  "agent_pool_no_machine",
   "runtime_recovery",
   "timeout",
   "cleanup_unconfirmed",

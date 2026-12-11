@@ -20,12 +20,13 @@ var rebalanceNow = time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 
 func onlineCandidate(rule PlacementRule) RebalanceCandidate {
 	return RebalanceCandidate{
+		Status:          "queued",
+		RuntimePoolRole: "team",
 		Placement:       TaskPlacement{Rule: rule, PlacedAt: rebalanceNow},
 		QueuedSince:     rebalanceNow,
 		RuntimeOnline:   true,
 		RuntimeLastSeen: rebalanceNow,
 		StillEligible:   true,
-		MachineCapacity: 4,
 	}
 }
 
@@ -40,8 +41,7 @@ func busyFor(rule PlacementRule, waited time.Duration) RebalanceCandidate {
 	c := onlineCandidate(rule)
 	c.QueuedSince = rebalanceNow.Add(-waited)
 	c.Placement.PlacedAt = c.QueuedSince
-	c.MachineActive = 4
-	c.MachineCapacity = 4
+	c.FullForAgent = true
 	c.FreeTeamCapacityElsewhere = true
 	return c
 }
@@ -87,8 +87,20 @@ func TestRebalanceActionTeamBusyMoves(t *testing.T) {
 	assertAction(t, noRoom, false, "")
 
 	notFull := busyFor(PlacementTeam, 5*time.Minute)
-	notFull.MachineActive = 3
+	notFull.FullForAgent = false
 	assertAction(t, notFull, false, "")
+
+	// A deferred task never moves for busyness.
+	deferred := busyFor(PlacementTeam, 5*time.Minute)
+	deferred.Status = "deferred"
+	assertAction(t, deferred, false, "")
+}
+
+func TestRebalanceActionIssueMachineBusyMovesOnTeamRuntime(t *testing.T) {
+	assertAction(t, busyFor(PlacementIssueMachine, 60*time.Second), true, "busy")
+	personal := busyFor(PlacementIssueMachine, time.Hour)
+	personal.RuntimePoolRole = "personal"
+	assertAction(t, personal, false, "")
 }
 
 func TestRebalanceActionHomeNeverMovesForBusy(t *testing.T) {
@@ -453,16 +465,17 @@ func TestChoosePlacementRequireFreeSlot(t *testing.T) {
 		t.Fatalf("got %s/%s, want the team machine with a free slot", util.UUIDToString(d.RuntimeID), d.Rule)
 	}
 
-	// Without the filter the originator's laptop wins, and among team machines
-	// the full, unqueued one beats the free one on load ratio: exactly what a
-	// busy move must avoid.
+	// Without the filter the originator's laptop wins. Among team machines,
+	// ordinary placement also prefers one that is not full (the full,
+	// unqueued one has the lower load ratio but a claim there would refuse
+	// the run).
 	in.RequireFreeSlot = false
 	if d, _ := choosePlacement(in); d.RuntimeID == freeWithQueue.RuntimeID {
 		t.Fatal("expected ordinary placement to prefer another machine, got the free one")
 	}
 	in.Candidates = []PoolCandidate{fullNoQueue, freeWithQueue}
-	if d, _ := choosePlacement(in); d.RuntimeID != fullNoQueue.RuntimeID {
-		t.Fatalf("ordinary placement chose %s, want the full unqueued machine (lower load ratio)", util.UUIDToString(d.RuntimeID))
+	if d, _ := choosePlacement(in); d.RuntimeID != freeWithQueue.RuntimeID {
+		t.Fatalf("ordinary placement chose %s, want the machine that is not full", util.UUIDToString(d.RuntimeID))
 	}
 
 	in.RequireFreeSlot = true
@@ -477,7 +490,10 @@ func TestRebalanceBusyMoveNeedsFreeSlot(t *testing.T) {
 	source := p.poolRuntime(t, "source server", "source", testutil.Cols{"daemon_max_concurrent_tasks": 1})
 	fullNoQueue := p.poolRuntime(t, "full unqueued server", "fullnq", testutil.Cols{"daemon_max_concurrent_tasks": 1})
 	freeWithQueue := p.poolRuntime(t, "free queued server", "freeq", testutil.Cols{"daemon_max_concurrent_tasks": 4})
-	agentID := p.pooledAgent(t, "rebalance free slot agent")
+	// A per-machine agent cap above one, so only machine capacity is in play.
+	agentID := p.fx.Agent(t, "rebalance free slot agent", "", testutil.Cols{
+		"placement_mode": "pooled", "pool_provider": "claude", "max_concurrent_tasks": 5,
+	})
 	running := func(rt string) {
 		p.fx.Task(t, agentID, testutil.Cols{"runtime_id": rt, "status": "running", "issue_id": p.fx.Issue(t, "running work")})
 	}
@@ -540,29 +556,120 @@ func TestRebalanceUnmovableRowsDoNotStarveMovable(t *testing.T) {
 	}
 }
 
-func TestRebalanceSkipsIneligibleTaskWithNowhereToGo(t *testing.T) {
-	ctx := context.Background()
+// An ineligible task with no machine able to take it is marked stranded, and
+// fails with agent_pool_no_machine once it has been stranded for ten minutes
+// instead of waiting forever. Becoming eligible again clears the marker.
+func TestRebalanceFailsIneligibleTaskWithNowhereToGo(t *testing.T) {
 	p := newPlacementFixture(t)
 	only := p.poolRuntime(t, "only server", "only")
 	agentID := p.pooledAgent(t, "rebalance nowhere agent")
-	taskID := p.pooledTask(t, agentID, only, "", placementJSON(PlacementTeam, time.Now(), ""))
-	p.fx.Exec(t, `UPDATE agent_runtime SET pool_role = 'none' WHERE id = $1`, only)
+	taskID := p.pooledTask(t, agentID, only, "", placementJSON(PlacementTeam, time.Now().Add(-time.Hour), ""))
+	setRole := func(role string) {
+		p.fx.Exec(t, `UPDATE agent_runtime SET pool_role = $2 WHERE id = $1`, only, role)
+	}
+	setRole("none")
 
-	rows, err := p.q.ListPooledQueuedTasksForRebalance(ctx, db.ListPooledQueuedTasksForRebalanceParams{
-		WorkspaceID:       p.workspaceUUID(),
-		HomeOfflineBefore: pgtype.Timestamptz{Time: time.Now(), Valid: true},
-		OfflineBefore:     pgtype.Timestamptz{Time: time.Now(), Valid: true},
-		BusyBefore:        pgtype.Timestamptz{Time: time.Now(), Valid: true},
-		RowLimit:          100,
+	p.rebalance(t)
+	got := p.taskPlacement(t, taskID)
+	if got.status != "queued" || got.runtimeID != only || got.placement.StrandedAt == nil {
+		t.Fatalf("after first round: %s on %s, stranded_at %v; want queued on %s and marked stranded (raw %s)",
+			got.status, got.runtimeID, got.placement.StrandedAt, only, got.raw)
+	}
+	firstStranded := *got.placement.StrandedAt
+	p.rebalance(t)
+	if got := p.taskPlacement(t, taskID); got.status != "queued" || !got.placement.StrandedAt.Equal(firstStranded) {
+		t.Fatalf("under ten minutes: status %s stranded_at %v, want still queued since %v", got.status, got.placement.StrandedAt, firstStranded)
+	}
+
+	// The machine rejoins before the grace runs out: no longer stranded.
+	setRole("team")
+	p.rebalance(t)
+	if got := p.taskPlacement(t, taskID); got.status != "queued" || got.placement.StrandedAt != nil {
+		t.Fatalf("eligible again: status %s stranded_at %v, want queued and unmarked", got.status, got.placement.StrandedAt)
+	}
+
+	// Stranded again, for ten minutes: the task fails.
+	setRole("none")
+	p.rebalance(t)
+	p.fx.Exec(t, `UPDATE agent_task_queue SET placement = placement || jsonb_build_object('stranded_at', now() - interval '11 minutes') WHERE id = $1`, taskID)
+	p.rebalance(t)
+	var status, reason, errText string
+	p.fx.QueryRow(t, `SELECT status, COALESCE(failure_reason, ''), COALESCE(error, '') FROM agent_task_queue WHERE id = $1`, taskID).
+		Scan(&status, &reason, &errText)
+	if status != "failed" || reason != "agent_pool_no_machine" || errText != poolStrandedError {
+		t.Fatalf("stranded 11 minutes: %s / %q / %q, want failed / agent_pool_no_machine / %q", status, reason, errText, poolStrandedError)
+	}
+}
+
+// Deferred pooled runs (e.g. a retry waiting for its fire time) are moved off
+// an offline machine like queued ones, keeping their status, and relocation
+// picks them up too.
+func TestRebalanceMovesDeferredTaskOffOfflineMachine(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	down := p.poolRuntime(t, "down server", "down", offlineSince(5*time.Minute))
+	up := p.poolRuntime(t, "up server", "up")
+	agentID := p.pooledAgent(t, "rebalance deferred agent")
+	deferred := testutil.Cols{"status": "deferred", "fire_at": testutil.Raw("now() + interval '5 minutes'")}
+	taskID := p.pooledTask(t, agentID, down, "", placementJSON(PlacementTeam, time.Now().Add(-time.Hour), ""), deferred)
+
+	if got := p.rebalance(t); got != 1 {
+		t.Fatalf("moved %d tasks, want 1", got)
+	}
+	got := p.taskPlacement(t, taskID)
+	if got.runtimeID != up || got.status != "deferred" || got.placement.MoveReason != rebalanceReasonOffline || got.placement.MovedFrom != down {
+		t.Fatalf("deferred task: %s on %s moved_from=%q reason=%q, want deferred on %s moved from %s (offline)",
+			got.status, got.runtimeID, got.placement.MovedFrom, got.placement.MoveReason, up, down)
+	}
+
+	// Relocation (pool-role narrowing, teardown) moves deferred runs too.
+	third := p.poolRuntime(t, "third server", "third")
+	moved, err := p.svc.RelocatePooledQueuedTasks(ctx, []pgtype.UUID{util.MustParseUUID(up)}, PoolMoveReasonLeftPool)
+	if err != nil || moved != 1 {
+		t.Fatalf("RelocatePooledQueuedTasks = %d, %v; want 1", moved, err)
+	}
+	if got := p.taskPlacement(t, taskID); got.runtimeID != third || got.status != "deferred" {
+		t.Fatalf("relocated deferred task: %s on %s, want deferred on %s", got.status, got.runtimeID, third)
+	}
+}
+
+// A queued team run on a machine where its agent is at its per-machine cap
+// (the machine itself has room) moves after 60s to a team machine with room.
+func TestRebalanceBusyMoveWhenAgentAtMachineCap(t *testing.T) {
+	p := newPlacementFixture(t)
+	capped := p.poolRuntime(t, "capped server", "capped")
+	roomy := p.poolRuntime(t, "roomy server", "roomy")
+	agentID := p.fx.Agent(t, "rebalance agent cap", "", testutil.Cols{
+		"placement_mode": "pooled", "pool_provider": "claude", "max_concurrent_tasks": 1,
 	})
-	if err != nil {
-		t.Fatalf("ListPooledQueuedTasksForRebalance: %v", err)
+	p.pooledTask(t, agentID, capped, "", testutil.Cols{"status": "running", "dispatched_at": testutil.Raw("now()"), "started_at": testutil.Raw("now()")})
+	waiting := p.pooledTask(t, agentID, capped, "", placementJSON(PlacementTeam, time.Now().Add(-2*time.Minute), ""))
+	fresh := p.pooledTask(t, agentID, capped, "", placementJSON(PlacementTeam, time.Now(), ""))
+
+	if got := p.rebalance(t); got != 1 {
+		t.Fatalf("moved %d tasks, want 1 (the run that waited past 60s)", got)
 	}
-	for _, r := range rows {
-		if util.UUIDToString(r.TaskID) == taskID {
-			t.Fatal("an ineligible task with no eligible machine elsewhere must not take a candidate slot")
-		}
+	assertMoved(t, p.taskPlacement(t, waiting), roomy, capped, rebalanceReasonBusy)
+	if got := p.taskPlacement(t, fresh); got.runtimeID != capped {
+		t.Fatalf("fresh run moved to %s before waiting 60s", got.runtimeID)
 	}
+}
+
+// An issue-machine placement on a team runtime moves for busyness like a team
+// placement.
+func TestRebalanceBusyMovesIssueMachinePlacement(t *testing.T) {
+	p := newPlacementFixture(t)
+	full := p.poolRuntime(t, "full issue machine", "fullissue", testutil.Cols{"daemon_max_concurrent_tasks": 1})
+	idle := p.poolRuntime(t, "idle server", "idle")
+	agentID := p.pooledAgent(t, "rebalance issue machine agent")
+	other := p.pooledAgent(t, "rebalance issue machine other")
+	p.fx.Task(t, other, testutil.Cols{"runtime_id": full, "status": "running"})
+	taskID := p.pooledTask(t, agentID, full, "", placementJSON(PlacementIssueMachine, time.Now().Add(-2*time.Minute), ""))
+
+	if got := p.rebalance(t); got != 1 {
+		t.Fatalf("moved %d tasks, want 1", got)
+	}
+	assertMoved(t, p.taskPlacement(t, taskID), idle, full, rebalanceReasonBusy)
 }
 
 // soloMachineToolChange is a one-machine pool with a claude and a codex

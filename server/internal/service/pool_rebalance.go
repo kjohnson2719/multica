@@ -25,7 +25,17 @@ const (
 	// poolBusyWait is how long a team placement waits on a full machine before
 	// it moves to a team machine with a free slot.
 	poolBusyWait = 60 * time.Second
+	// poolStrandedFailAfter is how long an ineligible task may have nowhere
+	// to go before it fails with agent_pool_no_machine.
+	poolStrandedFailAfter = 10 * time.Minute
 )
+
+// poolStrandedError is the error text of a task failed for having no machine
+// in the pool (the agent_pool_no_machine dispatch message).
+const poolStrandedError = "no machine in the pool can run this agent's tool"
+
+// errPoolMoveNowhere reports that re-placement found no machine for the task.
+var errPoolMoveNowhere = errors.New("no other machine in the pool qualifies")
 
 // Rebalance move reasons, recorded in placement.move_reason.
 const (
@@ -40,22 +50,30 @@ var errPoolRebalanceNoTx = errors.New("pool rebalance needs a transaction starte
 // RebalanceCandidate is one queued pooled task with the facts the rebalancer
 // decides on. QueuedSince is Placement.PlacedAt.
 type RebalanceCandidate struct {
-	TaskID, AgentID, RuntimeID     pgtype.UUID
-	DaemonID                       string
-	Placement                      TaskPlacement
-	QueuedSince                    time.Time
-	RuntimeOnline                  bool
-	RuntimeLastSeen                time.Time
-	StillEligible                  bool
-	MachineActive, MachineCapacity int
-	FreeTeamCapacityElsewhere      bool
+	TaskID, AgentID, RuntimeID pgtype.UUID
+	DaemonID                   string
+	// Status is queued or deferred; a deferred task moves (keeping its
+	// status) for ineligibility or an offline runtime, never for busyness.
+	Status          string
+	RuntimePoolRole string
+	Placement       TaskPlacement
+	QueuedSince     time.Time
+	RuntimeOnline   bool
+	RuntimeLastSeen time.Time
+	StillEligible   bool
+	// FullForAgent: a claim on the task's runtime would refuse it for
+	// capacity (machine full, the agent at its per-machine cap there, or the
+	// runtime at its own cap).
+	FullForAgent              bool
+	FreeTeamCapacityElsewhere bool
 }
 
-// rebalanceAction decides whether a queued pooled task should move. Rules, in
+// rebalanceAction decides whether a pending pooled task should move. Rules, in
 // order: an ineligible runtime moves at once; an offline runtime moves after
 // its grace (10 minutes for a home-runtime placement, 60 seconds otherwise);
-// a team placement that waited 60 seconds on a full machine moves when another
-// team machine has a free slot. Home-runtime and personal placements never
+// a queued team placement (or an issue-machine placement on a team runtime)
+// that waited 60 seconds on a machine that is full for its agent moves when
+// another team machine is not. Home-runtime and personal placements never
 // move for busyness. A parked task's runtime is offline, so the offline rule
 // also unparks it once something is online. Offline and busy moves exclude
 // the current machine. An ineligible move does not: placement only offers
@@ -79,9 +97,11 @@ func rebalanceAction(c RebalanceCandidate, now time.Time) (move bool, reason str
 		}
 		return false, "", false
 	}
-	if c.Placement.Rule == PlacementTeam &&
+	busyRule := c.Placement.Rule == PlacementTeam ||
+		(c.Placement.Rule == PlacementIssueMachine && c.RuntimePoolRole == "team")
+	if busyRule && c.Status != "deferred" &&
 		now.Sub(c.QueuedSince) >= poolBusyWait &&
-		c.MachineActive >= c.MachineCapacity &&
+		c.FullForAgent &&
 		c.FreeTeamCapacityElsewhere {
 		return true, rebalanceReasonBusy, true
 	}
@@ -148,10 +168,11 @@ func (c *poolRebalanceCursor) set(after pgtype.UUID) {
 	c.after = after
 }
 
-// movePooledQueuedTask re-places one queued pooled task and moves it with a
-// compare-and-set. It returns the new runtime, or an invalid UUID when the task
-// stays: a claim or another move won, the agent is no longer pooled, or no
-// other machine qualifies.
+// movePooledQueuedTask re-places one pending (queued or deferred) pooled task
+// and moves it with a compare-and-set, keeping its status. It returns the new
+// runtime, or an invalid UUID when the task stays: a claim or another move
+// won, the agent is no longer pooled, or no other machine qualifies — the
+// last also returns errPoolMoveNowhere.
 //
 // Lock order (MUL-9501): the agent row first (LockAgentForTaskEnqueue, the
 // enqueue lock, which waits out a claim's FOR UPDATE and an UpdateAgent
@@ -159,6 +180,7 @@ func (c *poolRebalanceCursor) set(after pgtype.UUID) {
 func (s *TaskService) movePooledQueuedTask(ctx context.Context, m pooledMove, now time.Time) (pgtype.UUID, error) {
 	var moved pgtype.UUID
 	var rule PlacementRule
+	nowhere := false
 	err := s.runInTx(ctx, func(q *db.Queries) error {
 		if _, err := q.LockAgentForTaskEnqueue(ctx, m.AgentID); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -194,6 +216,7 @@ func (s *TaskService) movePooledQueuedTask(ctx context.Context, m pooledMove, no
 			slog.Info("pooled task stays: no other machine qualifies",
 				"task_id", util.UUIDToString(m.TaskID), "runtime_id", util.UUIDToString(m.RuntimeID),
 				"reason", m.Reason, "error", err)
+			nowhere = true
 			return nil
 		}
 		if err != nil {
@@ -237,6 +260,9 @@ func (s *TaskService) movePooledQueuedTask(ctx context.Context, m pooledMove, no
 	})
 	if err != nil {
 		return pgtype.UUID{}, err
+	}
+	if nowhere {
+		return pgtype.UUID{}, errPoolMoveNowhere
 	}
 	if !moved.Valid {
 		return pgtype.UUID{}, nil
@@ -298,18 +324,25 @@ func (s *TaskService) rebalancePooledQueue(ctx context.Context, now time.Time, l
 			break
 		}
 		placement := storedPlacement(r.Placement, r.CreatedAt.Time)
+		if r.StillEligible && placement.StrandedAt != nil {
+			// A machine can run it again: it is no longer stranded.
+			if _, err := s.Queries.ClearPooledTaskStranded(ctx, r.TaskID); err != nil {
+				slog.Warn("clear pooled task stranded marker failed", "task_id", util.UUIDToString(r.TaskID), "error", err)
+			}
+		}
 		c := RebalanceCandidate{
 			TaskID:                    r.TaskID,
 			AgentID:                   r.AgentID,
 			RuntimeID:                 r.RuntimeID,
 			DaemonID:                  r.DaemonID,
+			Status:                    r.Status,
+			RuntimePoolRole:           r.RuntimePoolRole,
 			Placement:                 placement,
 			QueuedSince:               placement.PlacedAt,
 			RuntimeOnline:             r.RuntimeOnline,
 			RuntimeLastSeen:           r.RuntimeLastSeen.Time,
 			StillEligible:             r.StillEligible,
-			MachineActive:             int(r.MachineActive),
-			MachineCapacity:           int(r.MachineCapacity),
+			FullForAgent:              r.FullForAgent,
 			FreeTeamCapacityElsewhere: r.FreeTeamCapacityElsewhere,
 		}
 		move, reason, exclude := rebalanceAction(c, now)
@@ -336,6 +369,15 @@ func (s *TaskService) rebalancePooledQueue(ctx context.Context, now time.Time, l
 			m.ExcludeDaemonIDs = []string{r.DaemonID}
 		}
 		to, err := s.movePooledQueuedTask(ctx, m, now)
+		if errors.Is(err, errPoolMoveNowhere) {
+			if reason == rebalanceReasonIneligible {
+				if err := s.strandPooledTask(ctx, r.TaskID, r.RuntimeID, placement, now); err != nil {
+					slog.Warn("pooled task strand handling failed", "task_id", util.UUIDToString(r.TaskID), "error", err)
+					errs = append(errs, err)
+				}
+			}
+			continue
+		}
 		if err != nil {
 			slog.Warn("pooled task rebalance failed", "task_id", util.UUIDToString(r.TaskID), "reason", reason, "error", err)
 			errs = append(errs, err)
@@ -346,6 +388,48 @@ func (s *TaskService) rebalancePooledQueue(ctx context.Context, now time.Time, l
 		}
 	}
 	return moved, errors.Join(errs...)
+}
+
+// strandPooledTask handles an ineligible pending pooled task that no machine
+// can take: the first time it records placement.stranded_at; once it has been
+// stranded for poolStrandedFailAfter it fails the task with
+// agent_pool_no_machine instead of leaving it to wait forever. The failure
+// re-checks, under the row lock, that the task is still pending on the same
+// runtime and still ineligible, so a claim, a move or a machine joining the
+// pool in the meantime wins.
+func (s *TaskService) strandPooledTask(ctx context.Context, taskID, runtimeID pgtype.UUID, placement TaskPlacement, now time.Time) error {
+	if placement.StrandedAt == nil {
+		_, err := s.Queries.MarkPooledTaskStranded(ctx, db.MarkPooledTaskStrandedParams{
+			ID:         taskID,
+			RuntimeID:  runtimeID,
+			StrandedAt: pgtype.Timestamptz{Time: now.UTC(), Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("mark stranded: %w", err)
+		}
+		return nil
+	}
+	if now.Sub(*placement.StrandedAt) < poolStrandedFailAfter {
+		return nil
+	}
+	failed, err := s.terminateTasksInTx(ctx, func(qtx *db.Queries) ([]db.AgentTaskQueue, error) {
+		return qtx.FailStrandedPooledTask(ctx, db.FailStrandedPooledTaskParams{
+			ID:             taskID,
+			RuntimeID:      runtimeID,
+			Error:          poolStrandedError,
+			StrandedBefore: pgtype.Timestamptz{Time: now.Add(-poolStrandedFailAfter), Valid: true},
+		})
+	})
+	if err != nil {
+		return fmt.Errorf("fail stranded task: %w", err)
+	}
+	if len(failed) > 0 {
+		slog.Info("pooled task failed: no machine in the pool can run it",
+			"task_id", util.UUIDToString(taskID), "runtime_id", util.UUIDToString(runtimeID),
+			"stranded_at", placement.StrandedAt)
+		s.HandleFailedTasks(ctx, failed)
+	}
+	return nil
 }
 
 // Move reasons RelocatePooledQueuedTasks callers stamp on placement.move_reason.
@@ -448,6 +532,10 @@ func (s *TaskService) relocatePooledQueuedTasks(ctx context.Context, runtimeIDs 
 			// The runtime is leaving: parking elsewhere beats staying.
 			AllowPark: true,
 		}, now)
+		if errors.Is(err, errPoolMoveNowhere) {
+			// Stays where it is; the caller decides what happens next.
+			continue
+		}
 		if err != nil {
 			slog.Warn("pooled task relocation failed", "task_id", util.UUIDToString(r.TaskID), "reason", reason, "error", err)
 			errs = append(errs, err)

@@ -12,6 +12,7 @@ export const FAILURE_REASON_I18N_KEYS = {
   runtime_offline: "runtime_offline",
   runtime_access_revoked: "runtime_access_revoked",
   runtime_reconnect_timeout: "runtime_reconnect_timeout",
+  agent_pool_no_machine: "agent_pool_no_machine",
   runtime_recovery: "runtime_recovery",
   timeout: "timeout",
   cleanup_unconfirmed: "cleanup_unconfirmed",

@@ -738,6 +738,7 @@
       "runtime_left_pool": "マシンがプールから外れた",
       "runtime_deleted": "ランタイムが削除された",
       "agent_tool_changed": "エージェントの CLI が変更された",
+      "pool_originator_changed": "実行が別のメンバーのものになった",
       "other": "再配置"
     },
     "details_provider": "プロバイダー",
@@ -850,6 +851,7 @@
       "queued_expired": "キュー内で期限切れになりました",
       "runtime_offline": "デーモンがオフライン",
       "runtime_reconnect_timeout": "デーモンが時間内に再接続しませんでした",
+      "agent_pool_no_machine": "プール内にこのエージェントの CLI を実行できるマシンがありませんでした",
       "runtime_recovery": "デーモンが再起動しました",
       "runtime_access_revoked": "ランタイムへのアクセスが取り消されました",
       "timeout": "実行がタイムアウトしました",

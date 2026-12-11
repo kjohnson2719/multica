@@ -881,6 +881,7 @@
       "runtime_left_pool": "la máquina salió del pool",
       "runtime_deleted": "se eliminó el runtime",
       "agent_tool_changed": "cambió la CLI del agente",
+      "pool_originator_changed": "la ejecución ahora pertenece a otro miembro",
       "other": "redistribuida"
     },
     "details_provider": "Proveedor",
@@ -998,6 +999,7 @@
       "queued_expired": "Caducó en cola",
       "runtime_offline": "Daemon desconectado",
       "runtime_reconnect_timeout": "El daemon no se reconectó a tiempo",
+      "agent_pool_no_machine": "Ninguna máquina del pool pudo ejecutar la CLI de este agente",
       "runtime_recovery": "El daemon se reinició",
       "runtime_access_revoked": "Acceso al runtime revocado",
       "timeout": "La ejecución agotó el tiempo",

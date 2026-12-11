@@ -37,6 +37,10 @@ type TaskPlacement struct {
 	// PoolOriginator is the user whose personal machine this task may use (see
 	// PoolOriginator); empty means team servers only.
 	PoolOriginator string `json:"pool_originator,omitempty"`
+	// StrandedAt is when the rebalancer first found the task ineligible on its
+	// runtime with no machine able to take it; it fails after
+	// poolStrandedFailAfter. Cleared by any move or once eligible again.
+	StrandedAt *time.Time `json:"stranded_at,omitempty"`
 }
 
 // PlacementScope identifies the conversation a pooled task belongs to.
@@ -58,7 +62,29 @@ type PoolCandidate struct {
 	MachineActive      int
 	MachineQueued      int
 	MachineCapacity    int
-	HasLocalDirectory  bool
+	// AgentMachineActive is the agent's own active tasks on this machine
+	// (CountAgentActiveTasksOnMachine), checked against the agent's
+	// max_concurrent_tasks the way a claim checks it.
+	AgentMachineActive int
+	// RuntimeActive / RuntimeCapacity are this runtime's active tasks and its
+	// own max_concurrent_tasks (0 = no runtime cap).
+	RuntimeActive     int
+	RuntimeCapacity   int
+	HasLocalDirectory bool
+}
+
+// fullForAgent reports whether a claim on c would refuse another of this
+// agent's tasks right now: the machine is at capacity, the agent is at its
+// per-machine cap there, or the runtime is at its own cap. agentCapacity 0
+// means no agent cap is known.
+func (c PoolCandidate) fullForAgent(agentCapacity int) bool {
+	if c.MachineActive >= c.MachineCapacity {
+		return true
+	}
+	if agentCapacity > 0 && c.AgentMachineActive >= agentCapacity {
+		return true
+	}
+	return c.RuntimeCapacity > 0 && c.RuntimeActive >= c.RuntimeCapacity
 }
 
 // PlacementInput is everything choosePlacement needs; it does no I/O.
@@ -70,10 +96,14 @@ type PlacementInput struct {
 	RequireLocalDirectory bool
 	FreshSession          bool
 	ExcludeDaemonIDs      []string
-	// RequireFreeSlot keeps only online team machines whose active tasks are
-	// below capacity. A busy move uses it so the task never lands on another
-	// full machine (or on a personal machine, which may be busy); with no such
-	// machine, placement fails with ErrNoPoolMachine and the task stays.
+	// AgentCapacity is the agent's max_concurrent_tasks, which caps a pooled
+	// agent per machine (0 = unknown, no cap applied).
+	AgentCapacity int
+	// RequireFreeSlot keeps only online team machines that are not full for
+	// this agent (see PoolCandidate.fullForAgent). A busy move uses it so the
+	// task never lands on another full machine (or on a personal machine,
+	// which may be busy); with no such machine, placement fails with
+	// ErrNoPoolMachine and the task stays.
 	RequireFreeSlot bool
 }
 
@@ -178,7 +208,7 @@ func choosePlacement(in PlacementInput) (PlacementDecision, error) {
 		if excluded[c.DaemonID] {
 			continue
 		}
-		if in.RequireFreeSlot && (c.PoolRole != "team" || !c.Online || c.MachineActive >= c.MachineCapacity) {
+		if in.RequireFreeSlot && (c.PoolRole != "team" || !c.Online || c.fullForAgent(in.AgentCapacity)) {
 			continue
 		}
 		switch {
@@ -214,10 +244,12 @@ func choosePlacement(in PlacementInput) (PlacementDecision, error) {
 			}
 		}
 	}
-	// 2. Issue machine, only with free capacity.
+	// 2. Issue machine, only with a free slot: its active plus queued tasks
+	// below capacity, and not full for this agent.
 	if in.IssueDaemonID != "" {
 		for _, c := range cands {
-			if c.DaemonID == in.IssueDaemonID && c.Online && c.MachineActive < c.MachineCapacity {
+			if c.DaemonID == in.IssueDaemonID && c.Online &&
+				c.MachineActive+c.MachineQueued < c.MachineCapacity && !c.fullForAgent(in.AgentCapacity) {
 				return PlacementDecision{RuntimeID: c.RuntimeID, Rule: PlacementIssueMachine}, nil
 			}
 		}
@@ -228,8 +260,10 @@ func choosePlacement(in PlacementInput) (PlacementDecision, error) {
 			return PlacementDecision{RuntimeID: c.RuntimeID, Rule: PlacementPersonal}, nil
 		}
 	}
-	// 4. Least-loaded online team machine.
-	var best *PoolCandidate
+	// 4. Least-loaded online team machine, preferring machines that are not
+	// full for this agent (a claim there would refuse the task); when every
+	// one is full, the least-loaded of them.
+	var best, bestFree *PoolCandidate
 	for i := range cands {
 		c := &cands[i]
 		if c.PoolRole != "team" || !c.Online {
@@ -238,6 +272,12 @@ func choosePlacement(in PlacementInput) (PlacementDecision, error) {
 		if best == nil || loadLess(*c, *best) {
 			best = c
 		}
+		if !c.fullForAgent(in.AgentCapacity) && (bestFree == nil || loadLess(*c, *bestFree)) {
+			bestFree = c
+		}
+	}
+	if bestFree != nil {
+		best = bestFree
 	}
 	if best != nil {
 		return PlacementDecision{RuntimeID: best.RuntimeID, Rule: PlacementTeam}, nil
@@ -262,6 +302,7 @@ func (s *TaskService) placePooledTask(ctx context.Context, q *db.Queries, agent 
 		FreshSession:     scope.FreshSession,
 		ExcludeDaemonIDs: scope.ExcludeDaemonIDs,
 		RequireFreeSlot:  scope.RequireFreeSlot,
+		AgentCapacity:    int(agent.MaxConcurrentTasks),
 	}
 
 	if scope.IssueID.Valid {
@@ -306,16 +347,19 @@ func (s *TaskService) placePooledTask(ctx context.Context, q *db.Queries, agent 
 
 func poolCandidateFromRow(r db.ListPoolCandidateRuntimesRow, hasLocalDir bool) PoolCandidate {
 	return PoolCandidate{
-		RuntimeID:         r.RuntimeID,
-		OwnerID:           r.OwnerID,
-		DaemonID:          r.DaemonID.String,
-		PoolRole:          r.PoolRole,
-		Online:            r.Online,
-		LastSeenAt:        r.LastSeenAt.Time,
-		MachineActive:     int(r.MachineActive),
-		MachineQueued:     int(r.MachineQueued),
-		MachineCapacity:   int(r.MachineCapacity),
-		HasLocalDirectory: hasLocalDir,
+		RuntimeID:          r.RuntimeID,
+		OwnerID:            r.OwnerID,
+		DaemonID:           r.DaemonID.String,
+		PoolRole:           r.PoolRole,
+		Online:             r.Online,
+		LastSeenAt:         r.LastSeenAt.Time,
+		MachineActive:      int(r.MachineActive),
+		MachineQueued:      int(r.MachineQueued),
+		MachineCapacity:    int(r.MachineCapacity),
+		AgentMachineActive: int(r.AgentMachineActive),
+		RuntimeActive:      int(r.RuntimeActive),
+		RuntimeCapacity:    int(r.RuntimeCapacity),
+		HasLocalDirectory:  hasLocalDir,
 	}
 }
 
@@ -365,7 +409,8 @@ func (s *TaskService) runEnqueueTx(ctx context.Context, agent db.Agent, fn func(
 
 // placeRetryTask resolves the runtime for a retry of parent. A retry continues
 // the parent's conversation, so it is placed with the parent's scope. When the
-// parent failed because its runtime went offline, that machine is excluded and
+// parent failed because its runtime went offline, or its runtime is offline
+// now, that machine is excluded and
 // the retry starts a fresh session; if no other machine can take it, it waits
 // on the parent's machine as a bound agent's retry would. A bound agent gets an
 // invalid runtime, so CreateRetryTask keeps its existing runtime choice.
@@ -387,12 +432,16 @@ func (s *TaskService) placeRetryTask(ctx context.Context, q *db.Queries, parent 
 		OriginatorUserID: placementPoolOriginator(parent.Placement),
 		FreshSession:     failureReason == "codex_semantic_inactivity",
 	}
-	if failureReason == string(taskfailure.ReasonRuntimeOffline) && parent.RuntimeID.Valid {
+	if parent.RuntimeID.Valid {
 		rt, err := q.GetAgentRuntime(ctx, parent.RuntimeID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return pgtype.UUID{}, nil, fmt.Errorf("load retry parent runtime: %w", err)
 		}
-		if err == nil && rt.DaemonID.Valid {
+		// Leave the parent's machine when the parent failed because it went
+		// offline, or (lacking that signal) when it is offline right now: the
+		// home-runtime rule would otherwise pin the retry to a dead machine.
+		offline := failureReason == string(taskfailure.ReasonRuntimeOffline) || (err == nil && rt.Status != "online")
+		if err == nil && offline && rt.DaemonID.Valid {
 			moved := scope
 			moved.FreshSession = true
 			moved.ExcludeDaemonIDs = []string{rt.DaemonID.String}

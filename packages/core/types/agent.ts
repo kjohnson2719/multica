@@ -340,7 +340,7 @@ export interface AgentTaskPlacement {
   placed_at?: string;
   /** Runtime UUID the run was moved off. */
   moved_from?: string;
-  /** "ineligible" | "home_offline" | "offline" | "busy" | "runtime_left_pool" | "runtime_deleted" | "agent_tool_changed" */
+  /** "ineligible" | "home_offline" | "offline" | "busy" | "runtime_left_pool" | "runtime_deleted" | "agent_tool_changed" | "pool_originator_changed" */
   move_reason?: string;
 }
 
