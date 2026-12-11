@@ -34,6 +34,7 @@ import { prKey } from "../copy";
 import { usePullActions } from "../use-pull-actions";
 import { usePullsSelectedPr, usePullsUrlState } from "../use-pulls-url-state";
 import { BulkBar } from "./bulk-bar";
+import { DetailPane } from "./detail-pane";
 import { FilterBar } from "./filter-bar";
 import { PullsList } from "./pulls-list";
 
@@ -379,38 +380,10 @@ function PullsPageContent({ wsId }: { wsId: string }) {
                 onClear={() => setChecked(new Set())}
               />
             </div>
-            {selected && (
-              <DetailSlot pr={selected} onClose={() => select(null)} />
-            )}
+            {selected && <DetailPane pr={selected} viewer={viewer} onClose={() => select(null)} />}
           </div>
         </>
       )}
     </div>
-  );
-}
-
-/** The detail pane's column. It holds the PR's heading until the full pane fills it. */
-function DetailSlot({ pr, onClose }: { pr: PullItem; onClose: () => void }) {
-  const { t } = useT("pulls");
-  return (
-    <aside
-      aria-label={pr.title}
-      className="flex w-[340px] shrink-0 flex-col gap-2 overflow-y-auto border-l p-4"
-    >
-      <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate font-mono text-caption text-muted-foreground">
-          {`${pr.repo} #${pr.number}`}
-        </span>
-        <IconButton
-          label={t(($) => $.page.close_details)}
-          size="icon-xs"
-          className="text-muted-foreground"
-          onClick={onClose}
-        >
-          <X />
-        </IconButton>
-      </div>
-      <h2 className="text-body font-medium">{pr.title}</h2>
-    </aside>
   );
 }

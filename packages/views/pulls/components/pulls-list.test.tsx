@@ -15,6 +15,7 @@ vi.mock("@multica/core/api", () => ({
     listPulls: vi.fn(),
     listPullsViews: vi.fn(),
     refreshPulls: vi.fn(),
+    listAgents: vi.fn().mockResolvedValue([]),
   },
 }));
 vi.mock("@multica/core/paths", async (importOriginal) => ({
@@ -228,6 +229,17 @@ describe("PullsPage list", () => {
     fireEvent.keyDown(list, { key: "Escape" });
     expect(current()).toEqual([]);
     expect(screen.queryByRole("complementary")).toBeNull();
+  });
+
+  it("Esc in a picker inside the detail closes the picker, not the detail", async () => {
+    mount("/ws/pulls?view=everyone&group=none&pr=acme%2Fapi%232");
+    await screen.findByText("Ready");
+    const pane = screen.getByRole("complementary");
+    fireEvent.click(within(pane).getByRole("button", { name: "Ask for a first-pass review" }));
+    const search = await screen.findByPlaceholderText("Search agents");
+    fireEvent.keyDown(search, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByPlaceholderText("Search agents")).toBeNull());
+    expect(screen.getByRole("complementary")).toBeInTheDocument();
   });
 
   it("Esc clears the checked rows before it closes the detail", async () => {

@@ -35,7 +35,7 @@ export function useCompactAge() {
 }
 
 type Tone = "success" | "destructive" | "warning" | "info" | "muted";
-const DOT_CLASS: Record<Tone, string> = {
+export const DOT_CLASS: Record<Tone, string> = {
   success: "bg-success",
   destructive: "bg-destructive",
   warning: "bg-warning",
@@ -52,7 +52,7 @@ function StateDot({ tone, label }: { tone: Tone | null; label: string }) {
   );
 }
 
-function ReviewState({ pr }: { pr: PullItem }) {
+export function ReviewState({ pr }: { pr: PullItem }) {
   const { t } = useT("pulls");
   if (pr.draft) return <StateDot tone={null} label={t(($) => $.row.draft)} />;
   if (pr.review_decision === "APPROVED") {
@@ -64,7 +64,7 @@ function ReviewState({ pr }: { pr: PullItem }) {
   return <StateDot tone="warning" label={t(($) => $.row.review_awaiting)} />;
 }
 
-function CiState({ pr }: { pr: PullItem }) {
+export function CiState({ pr }: { pr: PullItem }) {
   const { t } = useT("pulls");
   if (pr.check_status === "SUCCESS") {
     return <StateDot tone="success" label={t(($) => $.row.ci_passing)} />;
@@ -79,10 +79,12 @@ function CiState({ pr }: { pr: PullItem }) {
 interface Reviewer {
   login: string;
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "PENDING";
+  /** When the latest review was submitted; absent for a pending request. */
+  at?: string;
 }
 
 /** Each reviewer's latest review, then pending requests from people who have not reviewed yet. */
-function reviewersOf(pr: PullItem): Reviewer[] {
+export function reviewersOf(pr: PullItem): Reviewer[] {
   const latest = new Map<string, Reviewer>();
   const ordered = [...pr.reviews].sort((a, b) => a.submitted_at.localeCompare(b.submitted_at));
   for (const review of ordered) {
@@ -90,7 +92,7 @@ function reviewersOf(pr: PullItem): Reviewer[] {
       review.state === "APPROVED" || review.state === "CHANGES_REQUESTED"
         ? review.state
         : "COMMENTED";
-    latest.set(review.login.toLowerCase(), { login: review.login, state });
+    latest.set(review.login.toLowerCase(), { login: review.login, state, at: review.submitted_at });
   }
   const pending = pr.review_requests.flatMap((request) =>
     request.login && !latest.has(request.login.toLowerCase())
@@ -100,7 +102,7 @@ function reviewersOf(pr: PullItem): Reviewer[] {
   return [...latest.values(), ...pending];
 }
 
-const REVIEWER_TONE: Record<Reviewer["state"], Tone> = {
+export const REVIEWER_TONE: Record<Reviewer["state"], Tone> = {
   APPROVED: "success",
   CHANGES_REQUESTED: "destructive",
   COMMENTED: "muted",
@@ -138,7 +140,7 @@ function Reviewers({ pr }: { pr: PullItem }) {
   );
 }
 
-function Pill({ className, children }: { className?: string; children: React.ReactNode }) {
+export function Pill({ className, children }: { className?: string; children: React.ReactNode }) {
   return (
     <span
       className={cn(
