@@ -101,6 +101,10 @@ type TaskService struct {
 	analyticsContextMu    sync.Mutex
 	analyticsContextCache map[string]analytics.TaskContext
 	analyticsContextOrder []string
+
+	// poolRebalance is the rebalancer's keyset cursor (pool_rebalance.go).
+	// The zero value starts at the beginning of the queue.
+	poolRebalance poolRebalanceCursor
 }
 
 type SourceContextObjectStore interface {

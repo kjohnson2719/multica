@@ -255,7 +255,7 @@ WITH cand AS MATERIALIZED (
     JOIN agent_task_queue atq ON atq.agent_id = a.id AND atq.status = 'queued'
     JOIN agent_runtime r ON r.id = atq.runtime_id
     WHERE a.placement_mode = 'pooled'
-      AND ($2::uuid IS NULL OR a.workspace_id = $2::uuid)
+      AND ($3::uuid IS NULL OR a.workspace_id = $3::uuid)
 ),
 scored AS MATERIALIZED (
     SELECT
@@ -273,11 +273,22 @@ flagged AS (
     SELECT
         s.task_id, s.agent_id, s.runtime_id, s.issue_id, s.chat_session_id, s.doc_id, s.placement, s.created_at, s.workspace_id, s.daemon_id, s.rule, s.queued_since, s.pool_originator, s.runtime_online, s.runtime_last_seen, s.machine_capacity, s.still_eligible, s.machine_active,
         CASE
+            WHEN NOT s.still_eligible
+            THEN EXISTS (
+                SELECT 1 FROM agent_runtime o
+                WHERE o.workspace_id = s.workspace_id
+                  AND o.pool_role <> 'none'
+                  AND o.daemon_id IS DISTINCT FROM s.daemon_id
+                  AND pool_runtime_eligible(s.agent_id, o.id, s.pool_originator)
+            )
+            ELSE false
+        END AS ineligible_movable,
+        CASE
             WHEN s.still_eligible
                  AND NOT s.runtime_online
                  AND s.runtime_last_seen <= CASE WHEN s.rule = 'home_runtime'
-                                                 THEN $3::timestamptz
-                                                 ELSE $4::timestamptz END
+                                                 THEN $4::timestamptz
+                                                 ELSE $5::timestamptz END
             THEN EXISTS (
                 SELECT 1 FROM agent_runtime o
                 WHERE o.workspace_id = s.workspace_id
@@ -291,7 +302,7 @@ flagged AS (
         CASE
             WHEN s.still_eligible
                  AND s.rule = 'team'
-                 AND s.queued_since <= $5::timestamptz
+                 AND s.queued_since <= $6::timestamptz
                  AND s.machine_active >= s.machine_capacity
             THEN EXISTS (
                 SELECT 1 FROM agent_runtime o
@@ -328,17 +339,14 @@ SELECT
     f.machine_capacity::int AS machine_capacity,
     f.free_team_capacity_elsewhere::boolean AS free_team_capacity_elsewhere
 FROM flagged f
-WHERE NOT f.still_eligible
-   OR f.offline_movable
-   OR f.free_team_capacity_elsewhere
-ORDER BY
-    CASE WHEN NOT f.still_eligible THEN 0 WHEN f.offline_movable THEN 1 ELSE 2 END,
-    f.queued_since,
-    f.task_id
-LIMIT $1
+WHERE (f.ineligible_movable OR f.offline_movable OR f.free_team_capacity_elsewhere)
+  AND ($1::uuid IS NULL OR f.task_id > $1::uuid)
+ORDER BY f.task_id
+LIMIT $2
 `
 
 type ListPooledQueuedTasksForRebalanceParams struct {
+	AfterTaskID       pgtype.UUID        `json:"after_task_id"`
 	RowLimit          int32              `json:"row_limit"`
 	WorkspaceID       pgtype.UUID        `json:"workspace_id"`
 	HomeOfflineBefore pgtype.Timestamptz `json:"home_offline_before"`
@@ -372,7 +380,8 @@ type ListPooledQueuedTasksForRebalanceRow struct {
 //
 // The WHERE clause is a coarse prefilter that mirrors rebalanceAction (Go is
 // authoritative), so the row limit is spent on tasks that can actually move:
-//   - ineligible on its runtime;
+//   - ineligible on its runtime, with some eligible runtime (any status: an
+//     ineligible task may be parked) on another machine;
 //   - offline past the grace for its rule, with some eligible runtime online
 //     on another machine (otherwise re-placement could only park it again);
 //   - a team placement that waited past busy_before on a full machine while
@@ -380,8 +389,14 @@ type ListPooledQueuedTasksForRebalanceRow struct {
 //
 // The probes for other machines sit behind CASE so they run only for rows
 // that already qualify on their own facts.
+//
+// Rows come in task-id order after after_task_id (a keyset cursor the service
+// advances each round and resets at the end), so a task that qualifies but
+// still cannot be placed (e.g. a local-directory restriction) cannot keep
+// movable tasks out of the row limit round after round.
 func (q *Queries) ListPooledQueuedTasksForRebalance(ctx context.Context, arg ListPooledQueuedTasksForRebalanceParams) ([]ListPooledQueuedTasksForRebalanceRow, error) {
 	rows, err := q.db.Query(ctx, listPooledQueuedTasksForRebalance,
+		arg.AfterTaskID,
 		arg.RowLimit,
 		arg.WorkspaceID,
 		arg.HomeOfflineBefore,

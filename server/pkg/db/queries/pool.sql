@@ -107,13 +107,19 @@ WHERE t.agent_id = sqlc.arg(agent_id)::uuid
 --
 -- The WHERE clause is a coarse prefilter that mirrors rebalanceAction (Go is
 -- authoritative), so the row limit is spent on tasks that can actually move:
---   * ineligible on its runtime;
+--   * ineligible on its runtime, with some eligible runtime (any status: an
+--     ineligible task may be parked) on another machine;
 --   * offline past the grace for its rule, with some eligible runtime online
 --     on another machine (otherwise re-placement could only park it again);
 --   * a team placement that waited past busy_before on a full machine while
 --     another eligible team machine has a free slot.
 -- The probes for other machines sit behind CASE so they run only for rows
 -- that already qualify on their own facts.
+--
+-- Rows come in task-id order after after_task_id (a keyset cursor the service
+-- advances each round and resets at the end), so a task that qualifies but
+-- still cannot be placed (e.g. a local-directory restriction) cannot keep
+-- movable tasks out of the row limit round after round.
 WITH cand AS MATERIALIZED (
     SELECT
         atq.id AS task_id,
@@ -153,6 +159,17 @@ scored AS MATERIALIZED (
 flagged AS (
     SELECT
         s.*,
+        CASE
+            WHEN NOT s.still_eligible
+            THEN EXISTS (
+                SELECT 1 FROM agent_runtime o
+                WHERE o.workspace_id = s.workspace_id
+                  AND o.pool_role <> 'none'
+                  AND o.daemon_id IS DISTINCT FROM s.daemon_id
+                  AND pool_runtime_eligible(s.agent_id, o.id, s.pool_originator)
+            )
+            ELSE false
+        END AS ineligible_movable,
         CASE
             WHEN s.still_eligible
                  AND NOT s.runtime_online
@@ -209,13 +226,9 @@ SELECT
     f.machine_capacity::int AS machine_capacity,
     f.free_team_capacity_elsewhere::boolean AS free_team_capacity_elsewhere
 FROM flagged f
-WHERE NOT f.still_eligible
-   OR f.offline_movable
-   OR f.free_team_capacity_elsewhere
-ORDER BY
-    CASE WHEN NOT f.still_eligible THEN 0 WHEN f.offline_movable THEN 1 ELSE 2 END,
-    f.queued_since,
-    f.task_id
+WHERE (f.ineligible_movable OR f.offline_movable OR f.free_team_capacity_elsewhere)
+  AND (sqlc.narg(after_task_id)::uuid IS NULL OR f.task_id > sqlc.narg(after_task_id)::uuid)
+ORDER BY f.task_id
 LIMIT sqlc.arg(row_limit);
 
 -- name: ListPooledQueuedTasksOnRuntimes :many

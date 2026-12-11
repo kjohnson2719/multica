@@ -422,3 +422,142 @@ func TestRelocatePooledQueuedTasksExcludesRuntime(t *testing.T) {
 		t.Fatalf("task left %s with nowhere to go: now on %s", dest, d.runtimeID)
 	}
 }
+
+// ---- fix round 1 ----
+
+func TestChoosePlacementRequireFreeSlot(t *testing.T) {
+	me := util.MustParseUUID("00000000-0000-0000-0000-0000000000aa")
+	personal := PoolCandidate{RuntimeID: util.MustParseUUID("00000000-0000-0000-0000-000000000001"), OwnerID: me,
+		DaemonID: "laptop", PoolRole: "personal", Online: true, MachineCapacity: 4}
+	fullNoQueue := PoolCandidate{RuntimeID: util.MustParseUUID("00000000-0000-0000-0000-000000000002"),
+		DaemonID: "full", PoolRole: "team", Online: true, MachineActive: 1, MachineCapacity: 1}
+	freeWithQueue := PoolCandidate{RuntimeID: util.MustParseUUID("00000000-0000-0000-0000-000000000003"),
+		DaemonID: "free", PoolRole: "team", Online: true, MachineActive: 1, MachineQueued: 4, MachineCapacity: 4}
+	offlineFree := PoolCandidate{RuntimeID: util.MustParseUUID("00000000-0000-0000-0000-000000000004"),
+		DaemonID: "off", PoolRole: "team", Online: false, MachineCapacity: 4}
+
+	in := PlacementInput{
+		Candidates:       []PoolCandidate{personal, fullNoQueue, freeWithQueue, offlineFree},
+		OriginatorUserID: me,
+		FreshSession:     true,
+		RequireFreeSlot:  true,
+	}
+	d, err := choosePlacement(in)
+	if err != nil {
+		t.Fatalf("choosePlacement: %v", err)
+	}
+	if d.RuntimeID != freeWithQueue.RuntimeID || d.Rule != PlacementTeam {
+		t.Fatalf("got %s/%s, want the team machine with a free slot", util.UUIDToString(d.RuntimeID), d.Rule)
+	}
+
+	// Without the filter the originator's laptop wins, and among team machines
+	// the full, unqueued one beats the free one on load ratio: exactly what a
+	// busy move must avoid.
+	in.RequireFreeSlot = false
+	if d, _ := choosePlacement(in); d.RuntimeID == freeWithQueue.RuntimeID {
+		t.Fatal("expected ordinary placement to prefer another machine, got the free one")
+	}
+	in.Candidates = []PoolCandidate{fullNoQueue, freeWithQueue}
+	if d, _ := choosePlacement(in); d.RuntimeID != fullNoQueue.RuntimeID {
+		t.Fatalf("ordinary placement chose %s, want the full unqueued machine (lower load ratio)", util.UUIDToString(d.RuntimeID))
+	}
+
+	in.RequireFreeSlot = true
+	in.Candidates = []PoolCandidate{personal, fullNoQueue, offlineFree}
+	if _, err := choosePlacement(in); err != ErrNoPoolMachine {
+		t.Fatalf("no free team slot online: err = %v, want ErrNoPoolMachine", err)
+	}
+}
+
+func TestRebalanceBusyMoveNeedsFreeSlot(t *testing.T) {
+	p := newPlacementFixture(t)
+	source := p.poolRuntime(t, "source server", "source", testutil.Cols{"daemon_max_concurrent_tasks": 1})
+	fullNoQueue := p.poolRuntime(t, "full unqueued server", "fullnq", testutil.Cols{"daemon_max_concurrent_tasks": 1})
+	freeWithQueue := p.poolRuntime(t, "free queued server", "freeq", testutil.Cols{"daemon_max_concurrent_tasks": 4})
+	agentID := p.pooledAgent(t, "rebalance free slot agent")
+	running := func(rt string) {
+		p.fx.Task(t, agentID, testutil.Cols{"runtime_id": rt, "status": "running", "issue_id": p.fx.Issue(t, "running work")})
+	}
+	running(source)
+	running(fullNoQueue) // load 1/1 = 1.0, no free slot
+	running(freeWithQueue)
+	for i := 0; i < 4; i++ { // load (1+4)/4 = 1.25, three free slots
+		p.pooledTask(t, agentID, freeWithQueue, "", placementJSON(PlacementTeam, time.Now(), ""))
+	}
+	busy := p.pooledTask(t, agentID, source, "", placementJSON(PlacementTeam, time.Now().Add(-2*time.Minute), ""))
+
+	if got := p.rebalance(t); got != 1 {
+		t.Fatalf("moved %d tasks, want 1", got)
+	}
+	assertMoved(t, p.taskPlacement(t, busy), freeWithQueue, source, "busy")
+}
+
+func TestRebalanceUnmovableRowsDoNotStarveMovable(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	leaving := p.poolRuntime(t, "leaving server", "leaving")
+	p.poolRuntime(t, "staying server", "staying")
+	agentID := p.pooledAgent(t, "rebalance fairness agent")
+
+	// Issues of a project whose local directory lives only on the leaving
+	// machine: once it leaves the pool, no machine can take these tasks.
+	projectID := p.fx.Project(t, "pinned project")
+	p.fx.Insert(t, "project_resource", testutil.Cols{
+		"project_id":    projectID,
+		"workspace_id":  p.workspaceID,
+		"resource_type": "local_directory",
+		"resource_ref":  testutil.Raw(fmt.Sprintf(`'{"local_path":"/tmp/x","daemon_id":"leaving-%d"}'::jsonb`, p.suffix)),
+		"position":      0,
+	})
+	const limit = 2
+	old := time.Now().Add(-time.Hour)
+	var stuck []string
+	for i := 0; i < limit+1; i++ {
+		issue := p.fx.Issue(t, fmt.Sprintf("pinned work %d", i), testutil.Cols{"project_id": projectID})
+		stuck = append(stuck, p.pooledTask(t, agentID, leaving, "", placementJSON(PlacementTeam, old, ""), testutil.Cols{"issue_id": issue}))
+	}
+	// Newest of all, so oldest-first ordering would always rank it last.
+	movable := p.pooledTask(t, agentID, leaving, "", placementJSON(PlacementTeam, time.Now(), ""))
+	p.fx.Exec(t, `UPDATE agent_runtime SET pool_role = 'none' WHERE id = $1`, leaving)
+
+	// Every candidate is visited within ceil(candidates/limit) rounds.
+	rounds := (len(stuck) + 1 + limit - 1) / limit
+	for i := 0; i < rounds; i++ {
+		if _, err := p.svc.rebalancePooledQueue(ctx, time.Now(), limit, p.workspaceUUID()); err != nil {
+			t.Fatalf("round %d: %v", i, err)
+		}
+	}
+	if got := p.taskPlacement(t, movable); got.runtimeID == leaving {
+		t.Fatalf("movable task still on the ineligible runtime after %d rounds of limit %d behind %d unmovable tasks", rounds, limit, len(stuck))
+	}
+	for _, id := range stuck {
+		if got := p.taskPlacement(t, id); got.runtimeID != leaving {
+			t.Fatalf("pinned task %s moved to %s", id, got.runtimeID)
+		}
+	}
+}
+
+func TestRebalanceSkipsIneligibleTaskWithNowhereToGo(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	only := p.poolRuntime(t, "only server", "only")
+	agentID := p.pooledAgent(t, "rebalance nowhere agent")
+	taskID := p.pooledTask(t, agentID, only, "", placementJSON(PlacementTeam, time.Now(), ""))
+	p.fx.Exec(t, `UPDATE agent_runtime SET pool_role = 'none' WHERE id = $1`, only)
+
+	rows, err := p.q.ListPooledQueuedTasksForRebalance(ctx, db.ListPooledQueuedTasksForRebalanceParams{
+		WorkspaceID:       p.workspaceUUID(),
+		HomeOfflineBefore: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		OfflineBefore:     pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		BusyBefore:        pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		RowLimit:          100,
+	})
+	if err != nil {
+		t.Fatalf("ListPooledQueuedTasksForRebalance: %v", err)
+	}
+	for _, r := range rows {
+		if util.UUIDToString(r.TaskID) == taskID {
+			t.Fatal("an ineligible task with no eligible machine elsewhere must not take a candidate slot")
+		}
+	}
+}

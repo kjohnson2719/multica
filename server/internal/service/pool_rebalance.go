@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -115,6 +116,30 @@ type pooledMove struct {
 	// AllowPark lets the move land on an offline machine. Without it a move
 	// that could only park the task again leaves it where it is.
 	AllowPark bool
+	// RequireFreeSlot accepts only an online team machine with a free slot
+	// (a busy move must not trade one full machine for another).
+	RequireFreeSlot bool
+}
+
+// poolRebalanceCursor rotates the rebalancer through its candidates: each
+// round resumes after the last task the previous round reached, so tasks that
+// fail to move (no machine can take them) cannot stay ahead of movable ones
+// and hold the round limit forever. The zero value is ready to use.
+type poolRebalanceCursor struct {
+	mu    sync.Mutex
+	after pgtype.UUID
+}
+
+func (c *poolRebalanceCursor) get() pgtype.UUID {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.after
+}
+
+func (c *poolRebalanceCursor) set(after pgtype.UUID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.after = after
 }
 
 // movePooledQueuedTask re-places one queued pooled task and moves it with a
@@ -153,6 +178,7 @@ func (s *TaskService) movePooledQueuedTask(ctx context.Context, m pooledMove, no
 			DocID:            m.DocID,
 			OriginatorUserID: poolOriginator,
 			FreshSession:     m.Exclude,
+			RequireFreeSlot:  m.RequireFreeSlot,
 		}
 		if m.Exclude {
 			scope.ExcludeDaemonIDs = m.ExcludeDaemonIDs
@@ -223,7 +249,8 @@ func (s *TaskService) movePooledQueuedTask(ctx context.Context, m pooledMove, no
 }
 
 // RebalancePooledQueue moves stranded queued pooled tasks: up to limit
-// candidates per round. A task no other machine can take stays where it is;
+// candidates per round, in task-id order resuming where the previous round
+// stopped (wrapping to the start once a round reaches the end). A task no other machine can take stays where it is;
 // one task's error is logged and the round continues.
 func (s *TaskService) RebalancePooledQueue(ctx context.Context, now time.Time, limit int) (moved int, err error) {
 	return s.rebalancePooledQueue(ctx, now, limit, pgtype.UUID{})
@@ -235,8 +262,12 @@ func (s *TaskService) rebalancePooledQueue(ctx context.Context, now time.Time, l
 	if s.TxStarter == nil {
 		return 0, errPoolRebalanceNoTx
 	}
+	if limit <= 0 {
+		return 0, nil
+	}
 	rows, err := s.Queries.ListPooledQueuedTasksForRebalance(ctx, db.ListPooledQueuedTasksForRebalanceParams{
 		WorkspaceID:       workspaceID,
+		AfterTaskID:       s.poolRebalance.get(),
 		HomeOfflineBefore: pgtype.Timestamptz{Time: now.Add(-poolHomeOfflineGrace), Valid: true},
 		OfflineBefore:     pgtype.Timestamptz{Time: now.Add(-poolOfflineGrace), Valid: true},
 		BusyBefore:        pgtype.Timestamptz{Time: now.Add(-poolBusyWait), Valid: true},
@@ -244,6 +275,13 @@ func (s *TaskService) rebalancePooledQueue(ctx context.Context, now time.Time, l
 	})
 	if err != nil {
 		return 0, fmt.Errorf("list rebalance candidates: %w", err)
+	}
+	// A full page means more candidates may follow: resume after it next
+	// round. A short page reached the end: start over next round.
+	if len(rows) == limit {
+		s.poolRebalance.set(rows[len(rows)-1].TaskID)
+	} else {
+		s.poolRebalance.set(pgtype.UUID{})
 	}
 
 	moved := 0
@@ -284,6 +322,8 @@ func (s *TaskService) rebalancePooledQueue(ctx context.Context, now time.Time, l
 			Reason:         reason,
 			// Re-parking only helps a task whose current runtime can never run it.
 			AllowPark: reason == rebalanceReasonIneligible,
+			// A busy move must land on a machine with a free slot, or not at all.
+			RequireFreeSlot: reason == rebalanceReasonBusy,
 		}
 		if exclude && r.DaemonID != "" {
 			m.ExcludeDaemonIDs = []string{r.DaemonID}

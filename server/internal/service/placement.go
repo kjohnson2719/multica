@@ -44,6 +44,9 @@ type PlacementScope struct {
 	IssueID, ChatSessionID, DocID, OriginatorUserID pgtype.UUID
 	FreshSession                                    bool
 	ExcludeDaemonIDs                                []string
+	// RequireFreeSlot restricts placement to online team machines with a free
+	// slot (the rebalancer's busy move); see PlacementInput.RequireFreeSlot.
+	RequireFreeSlot bool
 }
 
 // PoolCandidate is one eligible runtime with its machine-level load.
@@ -67,6 +70,11 @@ type PlacementInput struct {
 	RequireLocalDirectory bool
 	FreshSession          bool
 	ExcludeDaemonIDs      []string
+	// RequireFreeSlot keeps only online team machines whose active tasks are
+	// below capacity. A busy move uses it so the task never lands on another
+	// full machine (or on a personal machine, which may be busy); with no such
+	// machine, placement fails with ErrNoPoolMachine and the task stays.
+	RequireFreeSlot bool
 }
 
 type PlacementDecision struct {
@@ -170,6 +178,9 @@ func choosePlacement(in PlacementInput) (PlacementDecision, error) {
 		if excluded[c.DaemonID] {
 			continue
 		}
+		if in.RequireFreeSlot && (c.PoolRole != "team" || !c.Online || c.MachineActive >= c.MachineCapacity) {
+			continue
+		}
 		switch {
 		case c.PoolRole == "team":
 		case c.PoolRole == "personal" && in.OriginatorUserID.Valid && c.OwnerID == in.OriginatorUserID:
@@ -250,6 +261,7 @@ func (s *TaskService) placePooledTask(ctx context.Context, q *db.Queries, agent 
 		OriginatorUserID: scope.OriginatorUserID,
 		FreshSession:     scope.FreshSession,
 		ExcludeDaemonIDs: scope.ExcludeDaemonIDs,
+		RequireFreeSlot:  scope.RequireFreeSlot,
 	}
 
 	if scope.IssueID.Valid {
