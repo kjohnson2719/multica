@@ -170,6 +170,7 @@
     "./pulls": "./pulls/index.ts",
     "./pulls/queries": "./pulls/queries.ts",
     "./pulls/mutations": "./pulls/mutations.ts",
+    "./pulls/logic": "./pulls/logic.ts",
     "./vcs": "./vcs/index.ts",
     "./vcs/queries": "./vcs/queries.ts",
     "./lark": "./lark/index.ts",
