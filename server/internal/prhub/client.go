@@ -25,9 +25,14 @@ const (
 	tokenRenewSkew = 5 * time.Minute
 	reposCacheTTL  = 10 * time.Minute
 	maxBody        = 8 << 20
+	mintTimeout    = 30 * time.Second
 )
 
 var errNotConfigured = errors.New("prhub: GitHub App not configured")
+
+// ErrInstallationGone means GitHub refused to mint a token for the
+// installation (removed, suspended or unknown).
+var ErrInstallationGone = errors.New("prhub: GitHub installation unavailable")
 
 // RepoRef identifies a repository.
 type RepoRef struct{ Owner, Name string }
@@ -127,16 +132,35 @@ func (c *Client) installationToken(ctx context.Context, id int64) (string, error
 	if tok, ok := c.cachedToken(id); ok {
 		return tok, nil
 	}
-	v, err, _ := c.sf.Do(strconv.FormatInt(id, 10), func() (any, error) {
+	// The flight is shared by every caller for this installation, so it must
+	// not be tied to the first caller's context: mint with a detached context
+	// and let each caller stop waiting when its own context ends.
+	ch := c.sf.DoChan(strconv.FormatInt(id, 10), func() (any, error) {
 		if tok, ok := c.cachedToken(id); ok {
 			return tok, nil
 		}
-		return c.mintInstallationToken(ctx, id)
+		mintCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mintTimeout)
+		defer cancel()
+		return c.mintInstallationToken(mintCtx, id)
 	})
-	if err != nil {
-		return "", err
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		return res.Val.(string), nil
+	case <-ctx.Done():
+		return "", ctx.Err()
 	}
-	return v.(string), nil
+}
+
+// dropToken forgets a cached token that GitHub rejected.
+func (c *Client) dropToken(id int64, token string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if t, ok := c.tokens[id]; ok && t.token == token {
+		delete(c.tokens, id)
+	}
 }
 
 func (c *Client) cachedToken(id int64) (string, bool) {
@@ -176,6 +200,9 @@ func (c *Client) mintInstallationToken(ctx context.Context, id int64) (string, e
 	if isRateLimited(resp, body) {
 		return "", rateLimitFromResponse(resp, c.now())
 	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusNotFound {
+		return "", fmt.Errorf("%w: token request status %d", ErrInstallationGone, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("github installation token: unexpected status %d", resp.StatusCode)
 	}
@@ -207,14 +234,27 @@ func scrubTransportErr(err error) error {
 	return errors.New("github request failed")
 }
 
-// do sends an authenticated request and returns the body and headers.
+// do sends an authenticated request and returns the body and headers. A 401
+// means the cached token was revoked or expired early: it is dropped and the
+// request retried once with a fresh token.
 func (c *Client) do(ctx context.Context, id int64, method, path string, payload []byte) ([]byte, http.Header, error) {
 	if !c.Enabled() {
 		return nil, nil, errNotConfigured
 	}
-	token, err := c.installationToken(ctx, id)
+	for attempt := 0; ; attempt++ {
+		body, hdr, status, token, err := c.doOnce(ctx, id, method, path, payload)
+		if status == http.StatusUnauthorized && attempt == 0 {
+			c.dropToken(id, token)
+			continue
+		}
+		return body, hdr, err
+	}
+}
+
+func (c *Client) doOnce(ctx context.Context, id int64, method, path string, payload []byte) (body []byte, hdr http.Header, status int, token string, err error) {
+	token, err = c.installationToken(ctx, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, "", err
 	}
 	var rd io.Reader
 	if payload != nil {
@@ -222,7 +262,7 @@ func (c *Client) do(ctx context.Context, id int64, method, path string, payload 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.apiBase+path, rd)
 	if err != nil {
-		return nil, nil, errors.New("github request: invalid request")
+		return nil, nil, 0, token, errors.New("github request: invalid request")
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -232,24 +272,24 @@ func (c *Client) do(ctx context.Context, id int64, method, path string, payload 
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, nil, scrubTransportErr(err)
+		return nil, nil, 0, token, scrubTransportErr(err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	body, err = io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return nil, nil, errors.New("github request: failed to read response")
+		return nil, nil, resp.StatusCode, token, errors.New("github request: failed to read response")
 	}
 	c.noteRateBudget(id, resp.Header)
 	if isRateLimited(resp, body) {
-		return nil, nil, rateLimitFromResponse(resp, c.now())
+		return nil, nil, resp.StatusCode, token, rateLimitFromResponse(resp, c.now())
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("github request: unexpected status %d", resp.StatusCode)
+		return nil, nil, resp.StatusCode, token, fmt.Errorf("github request: unexpected status %d", resp.StatusCode)
 	}
 	if len(body) > maxBody {
-		return nil, nil, errors.New("github request: response exceeds size limit")
+		return nil, nil, resp.StatusCode, token, errors.New("github request: response exceeds size limit")
 	}
-	return body, resp.Header, nil
+	return body, resp.Header, resp.StatusCode, token, nil
 }
 
 func (c *Client) noteRateBudget(id int64, h http.Header) {

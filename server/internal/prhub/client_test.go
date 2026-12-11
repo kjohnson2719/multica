@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -118,26 +119,170 @@ func TestClientNilIsDisabled(t *testing.T) {
 	}
 }
 
+func tokenJSON(token string) string {
+	return `{"token":"` + token + `","expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`
+}
+
 func TestClientErrorsDoNotLeakToken(t *testing.T) {
 	const token = "tok-very-secret"
+	const secret = "s3cr3t-hint-value"
+	var failMint atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			if failMint.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte("mint failed " + token + " " + secret))
+				return
+			}
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"token":"` + token + `","expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`))
+			_, _ = w.Write([]byte(tokenJSON(token)))
 			return
 		}
 		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte("boom " + token))
+		_, _ = w.Write([]byte("boom " + token + " " + secret))
+	}))
+	defer srv.Close()
+
+	check := func(name string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s: expected error", name)
+		}
+		msg := err.Error()
+		if strings.Contains(msg, token) || strings.Contains(msg, secret) {
+			t.Fatalf("%s: error leaks secret: %v", name, err)
+		}
+		if !strings.Contains(msg, "500") {
+			t.Fatalf("%s: error should mention the status: %v", name, err)
+		}
+	}
+
+	c := NewClient("1", testKey(t), srv.URL, srv.Client())
+	_, err := c.GraphQL(context.Background(), 1, "query{}", nil)
+	check("graphql", err)
+
+	failMint.Store(true)
+	c2 := NewClient("1", testKey(t), srv.URL, srv.Client())
+	_, err = c2.GraphQL(context.Background(), 2, "query{}", nil)
+	check("mint", err)
+}
+
+func TestClientCancelledFirstCallerDoesNotFailSecond(t *testing.T) {
+	mintStarted := make(chan struct{})
+	release := make(chan struct{})
+	var mints atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			if mints.Add(1) == 1 {
+				close(mintStarted)
+			}
+			<-release
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(tokenJSON("t")))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{}}`))
 	}))
 	defer srv.Close()
 
 	c := NewClient("1", testKey(t), srv.URL, srv.Client())
-	_, err := c.GraphQL(context.Background(), 1, "query{}", nil)
-	if err == nil {
+	ctxA, cancelA := context.WithCancel(context.Background())
+	errA := make(chan error, 1)
+	go func() {
+		_, err := c.GraphQL(ctxA, 1, "query{}", nil)
+		errA <- err
+	}()
+	<-mintStarted
+
+	errB := make(chan error, 1)
+	go func() {
+		_, err := c.GraphQL(context.Background(), 1, "query{}", nil)
+		errB <- err
+	}()
+	time.Sleep(100 * time.Millisecond) // let B join the flight
+	cancelA()
+	if err := <-errA; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first caller err = %v, want context.Canceled", err)
+	}
+	close(release)
+	if err := <-errB; err != nil {
+		t.Fatalf("second caller failed: %v", err)
+	}
+	if n := mints.Load(); n != 1 {
+		t.Fatalf("mints = %d, want 1", n)
+	}
+}
+
+func TestClientRetriesOnceAfterRevokedToken(t *testing.T) {
+	var mints atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			n := mints.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(tokenJSON("tok-" + strconv.Itoa(int(n)))))
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer tok-2" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"ok":true}}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient("1", testKey(t), srv.URL, srv.Client())
+	if _, err := c.GraphQL(context.Background(), 1, "query{}", nil); err != nil {
+		t.Fatalf("GraphQL should recover from a revoked token: %v", err)
+	}
+	if n := mints.Load(); n != 2 {
+		t.Fatalf("mints = %d, want 2", n)
+	}
+	// The fresh token is cached for later calls.
+	if _, err := c.GraphQL(context.Background(), 1, "query{}", nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := mints.Load(); n != 2 {
+		t.Fatalf("mints after second call = %d, want 2", n)
+	}
+}
+
+func TestClientPersistent401GivesUpAfterOneRetry(t *testing.T) {
+	var mints atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			mints.Add(1)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(tokenJSON("t")))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	c := NewClient("1", testKey(t), srv.URL, srv.Client())
+	if _, err := c.GraphQL(context.Background(), 1, "query{}", nil); err == nil {
 		t.Fatal("expected error")
 	}
-	if strings.Contains(err.Error(), token) {
-		t.Fatalf("error leaks token: %v", err)
+	if n := mints.Load(); n != 2 {
+		t.Fatalf("mints = %d, want 2", n)
+	}
+}
+
+func TestClientInstallationGone(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusNotFound} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+		}))
+		c := NewClient("1", testKey(t), srv.URL, srv.Client())
+		_, err := c.GraphQL(context.Background(), 1, "query{}", nil)
+		if !errors.Is(err, ErrInstallationGone) {
+			t.Fatalf("status %d: err = %v, want ErrInstallationGone", status, err)
+		}
+		_, err = c.InstallationRepos(context.Background(), 1)
+		if !errors.Is(err, ErrInstallationGone) {
+			t.Fatalf("status %d: repos err = %v, want ErrInstallationGone", status, err)
+		}
+		srv.Close()
 	}
 }
 
