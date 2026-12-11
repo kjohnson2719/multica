@@ -346,7 +346,7 @@ test("docs link from issues, show up in Cmd+K, and reorganize from the tree", as
   await page.screenshot({ path: info.outputPath("docs-mention.png"), animations: "disabled", style: "nextjs-portal { display: none; }" });
 
   // Cmd+K finds the doc by title.
-  await page.getByRole("button", { name: "Search..." }).click();
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByRole("combobox", { name: "Command bar" }).fill("runbook");
   await page.getByRole("group", { name: "Docs" }).getByRole("option", { name: /Release runbook/ }).click();
   await expect(page).toHaveURL(new RegExp(`/docs/${doc.id}$`));
@@ -417,7 +417,7 @@ test("Cmd+K finds a doc by words that only appear in its content", async ({ page
     "# Rollout\n\nBefore cutover, rotate the zephyrine credentials and confirm the rollback owner.",
   );
   await page.goto(`/${slug}/docs`);
-  await page.getByRole("button", { name: "Search..." }).click();
+  await page.keyboard.press("ControlOrMeta+k");
   await page.getByRole("combobox", { name: "Command bar" }).fill("zephyrine credentials");
   const hit = page
     .getByRole("group", { name: "Docs" })

@@ -20,9 +20,9 @@ export type RailSpaceId = Exclude<AppSpaceId, "settings">;
 /** Spaces in rail order. */
 export const RAIL_SPACES: readonly RailSpaceId[] = [
   "work",
+  "chat",
   "docs",
   "team",
-  "chat",
   "autopilots",
 ];
 

@@ -24,7 +24,7 @@ test("rail spaces reorder by drag and keep their order", async ({ page }) => {
   await page.evaluate(() => localStorage.removeItem("multica_rail_order"));
   await reloadAppPage(page);
 
-  expect(await railOrder(page)).toEqual(["work", "team", "chat", "autopilots"]);
+  expect(await railOrder(page)).toEqual(["work", "chat", "team", "autopilots"]);
 
   // A drag that starts but moves nothing must not open Chat on release.
   const chat = await page.locator("[data-slot='app-rail'] [data-rail-item='chat']").boundingBox();
@@ -34,7 +34,7 @@ test("rail spaces reorder by drag and keep their order", async ({ page }) => {
   await page.mouse.move(chat.x + chat.width / 2, chat.y + chat.height / 2 + 10, { steps: 5 });
   await page.mouse.up();
   await page.waitForTimeout(300);
-  expect(await railOrder(page)).toEqual(["work", "team", "chat", "autopilots"]);
+  expect(await railOrder(page)).toEqual(["work", "chat", "team", "autopilots"]);
   await expect(page).toHaveURL(new RegExp(`/${slug}/issues`));
 
   // Dropping Chat on Work must not also open Chat.

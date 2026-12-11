@@ -161,21 +161,21 @@ const railOrder = () =>
   Array.from(document.querySelectorAll<HTMLElement>("[data-rail-item]"), (item) => item.dataset.railItem);
 
 describe("AppRail global actions", () => {
-  it("carries New issue and search", () => {
+  it("does not carry New issue or search", () => {
     renderRail();
-    expect(screen.getByRole("button", { name: /^new issue$/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Search..." })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^new issue$/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Search..." })).toBeNull();
   });
 });
 
 describe("AppRail order", () => {
   it("lists the spaces in the default order", () => {
     renderRail();
-    expect(railOrder()).toEqual(["work", "docs", "team", "chat", "autopilots"]);
+    expect(railOrder()).toEqual(["work", "chat", "docs", "team", "autopilots"]);
   });
 
   it("follows the saved order", () => {
-    const order = ["chat", "work", "docs", "team", "autopilots"] as const;
+    const order = ["work", "docs", "team", "chat", "autopilots"] as const;
     useRailOrderStore.getState().setOrder(order);
     renderRail();
     expect(railOrder()).toEqual(order);

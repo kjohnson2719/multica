@@ -56,7 +56,6 @@ import { useT } from "../i18n";
 import { AppLink, useIntentNavigate, useNavigation } from "../navigation";
 import { AccountMenu } from "./account-menu";
 import { useAppShell } from "./app-shell-context";
-import { NewIssueButton, SearchButton } from "./global-actions";
 import { HelpLauncher } from "./help-launcher";
 import { isPathWithin } from "./panel-nav";
 import { useTeamAgentStatus } from "./panels/team-status";
@@ -470,10 +469,8 @@ export function AppRail({
     >
       {topSlot}
       <RailWorkspaces />
-      <div className="my-2 flex flex-col items-center gap-1">
-        {!guest && <NewIssueButton className={RAIL_ICON_BUTTON_CLASS} tooltipSide="right" />}
-        <SearchButton className={RAIL_ICON_BUTTON_CLASS} tooltipSide="right" />
-      </div>
+      {/* New issue and search live in the Work space and keyboard shortcuts, not the rail. */}
+      <div aria-hidden className="h-3 shrink-0" />
       {!guest && (
         <DndContext
           sensors={sensors}
