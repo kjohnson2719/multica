@@ -4,7 +4,7 @@
     "disabled": "이 워크스페이스에서는 풀 리퀘스트가 활성화되어 있지 않습니다",
     "repo_scope_clear": "모든 저장소 보기",
     "synced": "{{time}} 동기화됨",
-    "refreshing": "새로고침 중…",
+    "refreshing": "새로고침 중...",
     "charts": "차트",
     "copy_shown": "표시된 항목 복사",
     "copy_shown_hint": "표시된 모든 PR을 Slack 링크로 복사",
@@ -194,7 +194,7 @@
   "toasts": {
     "copied": "클립보드에 복사했습니다",
     "copy_failed": "클립보드에 복사하지 못했습니다",
-    "popups_blocked_other": "브라우저가 탭 {{count}}개 중 {{blocked}}개를 차단했습니다. 모두 열려면 이 사이트의 팝업을 허용하세요.",
+    "popups_blocked_other": "브라우저가 탭 {{count}}개 중 {{refused}}개를 차단했습니다. 모두 열려면 이 사이트의 팝업을 허용하세요.",
     "issue_linked": "태스크를 연결했습니다",
     "link_failed": "태스크를 연결하지 못했습니다",
     "issue_created": "{{identifier}}을(를) 만들었습니다",

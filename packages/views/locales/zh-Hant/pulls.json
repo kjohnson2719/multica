@@ -4,7 +4,7 @@
     "disabled": "此工作區未啟用拉取請求",
     "repo_scope_clear": "顯示所有儲存庫",
     "synced": "已同步 {{time}}",
-    "refreshing": "正在重新整理…",
+    "refreshing": "正在重新整理...",
     "charts": "圖表",
     "copy_shown": "複製顯示的",
     "copy_shown_hint": "將顯示的所有 PR 複製為 Slack 連結",
@@ -194,7 +194,7 @@
   "toasts": {
     "copied": "已複製到剪貼簿",
     "copy_failed": "無法複製到剪貼簿",
-    "popups_blocked_other": "瀏覽器封鎖了 {{count}} 個分頁中的 {{blocked}} 個。允許此網站的彈出式視窗即可全部開啟。",
+    "popups_blocked_other": "瀏覽器封鎖了 {{count}} 個分頁中的 {{refused}} 個。允許此網站的彈出式視窗即可全部開啟。",
     "issue_linked": "已關聯任務",
     "link_failed": "無法關聯任務",
     "issue_created": "已建立 {{identifier}}",

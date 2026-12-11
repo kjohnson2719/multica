@@ -4,7 +4,7 @@
     "disabled": "このワークスペースではプルリクエストが有効になっていません",
     "repo_scope_clear": "すべてのリポジトリを表示",
     "synced": "{{time}}に同期",
-    "refreshing": "更新中…",
+    "refreshing": "更新中...",
     "charts": "チャート",
     "copy_shown": "表示中をコピー",
     "copy_shown_hint": "表示中のすべての PR を Slack 用リンクとしてコピー",
@@ -194,7 +194,7 @@
   "toasts": {
     "copied": "クリップボードにコピーしました",
     "copy_failed": "クリップボードにコピーできませんでした",
-    "popups_blocked_other": "ブラウザが {{count}} 個中 {{blocked}} 個のタブをブロックしました。すべて開くには、このサイトのポップアップを許可してください。",
+    "popups_blocked_other": "ブラウザが {{count}} 個中 {{refused}} 個のタブをブロックしました。すべて開くには、このサイトのポップアップを許可してください。",
     "issue_linked": "タスクをリンクしました",
     "link_failed": "タスクをリンクできませんでした",
     "issue_created": "{{identifier}} を作成しました",

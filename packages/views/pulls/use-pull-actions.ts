@@ -35,7 +35,7 @@ export function usePullActions() {
       open(prs: PullItem[]) {
         const blocked = openInGitHub(prs);
         if (blocked > 0) {
-          toast.warning(t(($) => $.toasts.popups_blocked, { blocked, count: prs.length }));
+          toast.warning(t(($) => $.toasts.popups_blocked, { refused: blocked, count: prs.length }));
         }
       },
       copyLinks: (prs: PullItem[]) => copied(copyText(prs.map((pr) => pr.url).join("\n"))),
