@@ -905,7 +905,7 @@ WHERE id = (
           WHERE a.id = atq.agent_id
             -- A task's persisted runtime is not authority after an agent rebind.
             AND (
-                a.runtime_id = atq.runtime_id
+                (a.placement_mode <> 'pooled' AND a.runtime_id = atq.runtime_id)
                 -- A pooled agent has no binding: its task's stamped runtime must
                 -- still be pool-eligible for the task's pool originator.
                 OR (a.placement_mode = 'pooled'
@@ -1061,7 +1061,7 @@ WHERE id = (
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
             AND (
-                a.runtime_id = atq.runtime_id
+                (a.placement_mode <> 'pooled' AND a.runtime_id = atq.runtime_id)
                 -- A pooled agent has no binding: its task's stamped runtime must
                 -- still be pool-eligible for the task's pool originator.
                 OR (a.placement_mode = 'pooled'
@@ -1121,7 +1121,7 @@ WITH candidates AS MATERIALIZED (
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
             AND (
-                a.runtime_id = atq.runtime_id
+                (a.placement_mode <> 'pooled' AND a.runtime_id = atq.runtime_id)
                 -- A pooled agent has no binding: its task's stamped runtime must
                 -- still be pool-eligible for the task's pool originator.
                 OR (a.placement_mode = 'pooled'
@@ -1181,7 +1181,7 @@ WITH candidates AS MATERIALIZED (
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
             AND (
-                a.runtime_id = atq.runtime_id
+                (a.placement_mode <> 'pooled' AND a.runtime_id = atq.runtime_id)
                 -- A pooled agent has no binding: its task's stamped runtime must
                 -- still be pool-eligible for the task's pool originator.
                 OR (a.placement_mode = 'pooled'
@@ -2483,7 +2483,7 @@ WHERE atq.runtime_id = $1
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
         AND (
-            a.runtime_id = atq.runtime_id
+            (a.placement_mode <> 'pooled' AND a.runtime_id = atq.runtime_id)
             -- A pooled agent has no binding: its task's stamped runtime must
             -- still be pool-eligible for the task's pool originator.
             OR (a.placement_mode = 'pooled'
@@ -2608,7 +2608,7 @@ WHERE atq.runtime_id = ANY(@runtime_ids::uuid[])
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
         AND (
-            a.runtime_id = atq.runtime_id
+            (a.placement_mode <> 'pooled' AND a.runtime_id = atq.runtime_id)
             -- A pooled agent has no binding: its task's stamped runtime must
             -- still be pool-eligible for the task's pool originator.
             OR (a.placement_mode = 'pooled'

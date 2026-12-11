@@ -343,6 +343,68 @@ func TestPooledReclaimStaleDispatched(t *testing.T) {
 	}
 }
 
+// A pooled agent carrying a stale runtime_id (it should be NULL) must not get
+// claims, reclaims or redelivery on that runtime through the binding arm of
+// the fences: only pool eligibility admits a pooled agent's task.
+func TestPooledStaleBindingCannotClaimIneligibleRuntime(t *testing.T) {
+	ctx := context.Background()
+	p := newPlacementFixture(t)
+	// Ineligible for the agent: it is in no pool.
+	stale := p.poolRuntime(t, "stale binding runtime", "stale", testutil.Cols{"pool_role": "none", "visibility": "public"})
+	agentID := p.fx.Agent(t, "pooled stale binding agent", "", testutil.Cols{
+		"placement_mode": "pooled", "pool_provider": "claude", "max_concurrent_tasks": 5,
+	})
+	p.fx.Exec(t, `UPDATE agent SET runtime_id = $2 WHERE id = $1`, agentID, stale)
+	queued := p.pooledTask(t, agentID, stale, "")
+	dispatched := p.pooledTask(t, agentID, stale, "", testutil.Cols{
+		"status":                   "dispatched",
+		"dispatched_at":            testutil.Raw("now() - interval '10 minutes'"),
+		"prepare_lease_expires_at": testutil.Raw("now() - interval '1 minute'"),
+	})
+	staleUUID := util.MustParseUUID(stale)
+
+	single, err := p.q.ListQueuedClaimCandidatesByRuntime(ctx, staleUUID)
+	if err != nil {
+		t.Fatalf("list candidates: %v", err)
+	}
+	batch, err := p.q.ListQueuedClaimCandidatesByRuntimes(ctx, []pgtype.UUID{staleUUID})
+	if err != nil {
+		t.Fatalf("list batch candidates: %v", err)
+	}
+	if candidateIDs(single)[queued] || candidateIDs(batch)[queued] {
+		t.Fatal("a stale binding made an ineligible runtime a claim candidate")
+	}
+	claimed, err := p.svc.claimTask(ctx, util.MustParseUUID(agentID), staleUUID, claimScope{claimPath: claimPathRuntime})
+	if err != nil {
+		t.Fatalf("claimTask: %v", err)
+	}
+	if claimed != nil {
+		t.Fatalf("claimed %s on an ineligible runtime through a stale binding", util.UUIDToString(claimed.ID))
+	}
+	if _, err := p.q.ClaimAgentTask(ctx, db.ClaimAgentTaskParams{AgentID: util.MustParseUUID(agentID), RuntimeID: staleUUID, PrepareLeaseSecs: 60}); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("ClaimAgentTask err = %v, want no rows", err)
+	}
+	if _, err := p.q.ReclaimStaleDispatchedTaskForRuntime(ctx, db.ReclaimStaleDispatchedTaskForRuntimeParams{
+		RuntimeID: staleUUID, PrepareLeaseSecs: 60, ClaimRecoverySecs: 30, DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
+	}); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("singular reclaim err = %v, want no rows", err)
+	}
+	reclaimed, err := p.q.ReclaimStaleDispatchedTasksForRuntimes(ctx, db.ReclaimStaleDispatchedTasksForRuntimesParams{
+		RuntimeIds: []pgtype.UUID{staleUUID}, PrepareLeaseSecs: 60, ClaimRecoverySecs: 30,
+		DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(), MaxTasks: 10,
+	})
+	if err != nil || candidateIDs(reclaimed)[dispatched] {
+		t.Fatalf("batch reclaim = %v, %v; want the stale-binding task excluded", candidateIDs(reclaimed), err)
+	}
+	recovered, err := p.q.RecoverUndeliveredDispatchedTasks(ctx, db.RecoverUndeliveredDispatchedTasksParams{
+		RuntimeIds: []pgtype.UUID{staleUUID}, HeldTaskIds: []pgtype.UUID{},
+		DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(), MaxTasks: 10, PrepareLeaseSecs: 60,
+	})
+	if err != nil || candidateIDs(recovered)[dispatched] {
+		t.Fatalf("recover undelivered = %v, %v; want the stale-binding task excluded", candidateIDs(recovered), err)
+	}
+}
+
 // TestBoundClaimFenceUnchanged replays the bound-agent cases of
 // runtime_claim_access_test.go against every fence this change touched, and
 // asserts the outcomes are exactly the pre-pool ones.
