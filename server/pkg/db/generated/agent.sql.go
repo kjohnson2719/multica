@@ -1677,7 +1677,13 @@ WHERE id = (
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
             -- A task's persisted runtime is not authority after an agent rebind.
-            AND a.runtime_id = atq.runtime_id
+            AND (
+                a.runtime_id = atq.runtime_id
+                -- A pooled agent has no binding: its task's stamped runtime must
+                -- still be pool-eligible for the task's pool originator.
+                OR (a.placement_mode = 'pooled'
+                    AND pool_runtime_eligible(a.id, atq.runtime_id, NULLIF(atq.placement->>'pool_originator', '')::uuid))
+            )
             -- Queued private-runtime rows are claimable so the handler can
             -- settle an owner mismatch through the existing FailTask path
             -- before daemon delivery. Public runtimes remain shareable across
@@ -6680,7 +6686,13 @@ WHERE atq.runtime_id = $1
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND (
+            a.runtime_id = atq.runtime_id
+            -- A pooled agent has no binding: its task's stamped runtime must
+            -- still be pool-eligible for the task's pool originator.
+            OR (a.placement_mode = 'pooled'
+                AND pool_runtime_eligible(a.id, atq.runtime_id, NULLIF(atq.placement->>'pool_originator', '')::uuid))
+        )
         AND (
             r.visibility = 'public'
             OR r.visibility = 'private'
@@ -6797,7 +6809,13 @@ WHERE atq.runtime_id = ANY($1::uuid[])
       FROM agent a
       JOIN agent_runtime r ON r.id = atq.runtime_id
       WHERE a.id = atq.agent_id
-        AND a.runtime_id = atq.runtime_id
+        AND (
+            a.runtime_id = atq.runtime_id
+            -- A pooled agent has no binding: its task's stamped runtime must
+            -- still be pool-eligible for the task's pool originator.
+            OR (a.placement_mode = 'pooled'
+                AND pool_runtime_eligible(a.id, atq.runtime_id, NULLIF(atq.placement->>'pool_originator', '')::uuid))
+        )
         AND (
             r.visibility = 'public'
             OR r.visibility = 'private'
@@ -9082,9 +9100,18 @@ WHERE id = (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
             AND (
-                r.visibility = 'public'
+                a.runtime_id = atq.runtime_id
+                -- A pooled agent has no binding: its task's stamped runtime must
+                -- still be pool-eligible for the task's pool originator.
+                OR (a.placement_mode = 'pooled'
+                    AND pool_runtime_eligible(a.id, atq.runtime_id, NULLIF(atq.placement->>'pool_originator', '')::uuid))
+            )
+            AND (
+                -- Pool eligibility above replaces the owner fence for pooled
+                -- agents: pool_role decides who may use the machine.
+                a.placement_mode = 'pooled'
+                OR r.visibility = 'public'
                 OR (
                     r.visibility = 'private'
                     AND (
@@ -9218,9 +9245,18 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
             AND (
-                r.visibility = 'public'
+                a.runtime_id = atq.runtime_id
+                -- A pooled agent has no binding: its task's stamped runtime must
+                -- still be pool-eligible for the task's pool originator.
+                OR (a.placement_mode = 'pooled'
+                    AND pool_runtime_eligible(a.id, atq.runtime_id, NULLIF(atq.placement->>'pool_originator', '')::uuid))
+            )
+            AND (
+                -- Pool eligibility above replaces the owner fence for pooled
+                -- agents: pool_role decides who may use the machine.
+                a.placement_mode = 'pooled'
+                OR r.visibility = 'public'
                 OR (
                     r.visibility = 'private'
                     AND (
@@ -9483,9 +9519,18 @@ WITH candidates AS MATERIALIZED (
           FROM agent a
           JOIN agent_runtime r ON r.id = atq.runtime_id
           WHERE a.id = atq.agent_id
-            AND a.runtime_id = atq.runtime_id
             AND (
-                r.visibility = 'public'
+                a.runtime_id = atq.runtime_id
+                -- A pooled agent has no binding: its task's stamped runtime must
+                -- still be pool-eligible for the task's pool originator.
+                OR (a.placement_mode = 'pooled'
+                    AND pool_runtime_eligible(a.id, atq.runtime_id, NULLIF(atq.placement->>'pool_originator', '')::uuid))
+            )
+            AND (
+                -- Pool eligibility above replaces the owner fence for pooled
+                -- agents: pool_role decides who may use the machine.
+                a.placement_mode = 'pooled'
+                OR r.visibility = 'public'
                 OR (
                     r.visibility = 'private'
                     AND (

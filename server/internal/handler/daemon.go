@@ -2701,6 +2701,7 @@ func (h *Handler) finalizeClaimDelivery(
 	daemonTokens ...db.CreateDaemonTokenParams,
 ) (receipt []pgtype.UUID, deliveryFailure *claimBuildFailure, err error) {
 	var agentOwnerID pgtype.UUID
+	poolIneligible := false
 	authorize := func(qtx *db.Queries, tokenParams *db.CreateTaskTokenParams) error {
 		// Any concurrent UpsertAgentRuntime/visibility flip that would change
 		// owner_id or visibility blocks until this transaction commits, so the
@@ -2722,13 +2723,27 @@ func (h *Handler) finalizeClaimDelivery(
 		if aerr != nil {
 			return fmt.Errorf("re-read agent for delivery authorization: %w", aerr)
 		}
-		if agent.RuntimeID != task.RuntimeID {
+		if agent.PlacementMode == "pooled" {
+			// A pooled agent has no binding or owner pairing to check: the
+			// runtime must still be pool-eligible for this task's pool
+			// originator (a plain read; no further row locks).
+			eligible, eerr := service.PooledTaskRuntimeEligible(ctx, qtx, agent.ID, *task)
+			if eerr != nil {
+				return fmt.Errorf("check pool eligibility for delivery: %w", eerr)
+			}
+			if !eligible {
+				poolIneligible = true
+				return &service.ClaimDeliveryAuthzError{
+					Reason: "error_runtime_access_denied",
+					Detail: "runtime is not pool-eligible for this task at delivery gate",
+				}
+			}
+		} else if agent.RuntimeID != task.RuntimeID {
 			return &service.ClaimDeliveryAuthzError{
 				Reason: "error_agent_runtime_changed",
 				Detail: "agent runtime changed before delivery",
 			}
-		}
-		if locked.Visibility == "private" && locked.OwnerID.Valid && !service.RuntimeAllowsUser(locked, agent.OwnerID) {
+		} else if locked.Visibility == "private" && locked.OwnerID.Valid && !service.RuntimeAllowsUser(locked, agent.OwnerID) {
 			agentOwnerID = agent.OwnerID
 			return &service.ClaimDeliveryAuthzError{
 				Reason: "error_runtime_access_denied",
@@ -2787,7 +2802,9 @@ func (h *Handler) finalizeClaimDelivery(
 		return nil, failure, nil
 	default:
 		userMessage := "This private runtime cannot run the assigned agent because the agent and runtime have different owners."
-		if authzErr.Reason == "error_runtime_owner_missing" {
+		if poolIneligible {
+			userMessage = pooledRuntimeIneligibleMessage
+		} else if authzErr.Reason == "error_runtime_owner_missing" {
 			userMessage = "This runtime cannot run the assigned agent because the runtime has no owner."
 		} else if !agentOwnerID.Valid {
 			userMessage = "This private runtime cannot run the assigned agent because the agent has no owner."
@@ -2801,6 +2818,11 @@ func (h *Handler) finalizeClaimDelivery(
 		return nil, failure, nil
 	}
 }
+
+// pooledRuntimeIneligibleMessage is the task error when a pooled agent's task
+// reaches a machine that may no longer run it (it left the pool, changed tool,
+// or is a personal machine of someone other than the person who started it).
+const pooledRuntimeIneligibleMessage = "This machine can no longer run this pooled agent's task. Retry the task to place it on an eligible machine."
 
 // claimBuildFailure captures a pre-response failure from
 // buildClaimedTaskResponse (workspace isolation, chat-input load/empty, ...) so
@@ -3280,7 +3302,37 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	// changing task state, but Agent mutations do not stay locked through HTTP
 	// response assembly. Recheck the freshly loaded Agent here so a rebind or
 	// owner change that committed after the claim cannot reach the daemon.
-	if agent.RuntimeID != task.RuntimeID {
+	if agent.PlacementMode == "pooled" {
+		// A pooled agent replaces both the binding and the owner checks with
+		// pool eligibility for this task's pool originator.
+		eligible, eerr := service.PooledTaskRuntimeEligible(r.Context(), h.Queries, agent.ID, *task)
+		if eerr != nil {
+			slog.Error("daemon claim: pool eligibility check failed; requeueing claim",
+				"task_id", uuidToString(task.ID), "agent_id", uuidToString(task.AgentID), "error", eerr)
+			if _, requeueErr := h.TaskService.RequeueTaskAfterClaimFailure(r.Context(), *task); requeueErr != nil {
+				slog.Error("daemon claim: requeue after pool eligibility failure failed; stale reclaim will recover it",
+					"task_id", uuidToString(task.ID), "error", requeueErr)
+			}
+			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, &claimBuildFailure{
+				outcome: "error_pool_eligibility",
+				status:  http.StatusInternalServerError,
+				message: "failed to check pool eligibility",
+			}
+		}
+		if !eligible {
+			slog.Warn("daemon claim: runtime not pool-eligible for task; refusing dispatch",
+				"task_id", uuidToString(task.ID),
+				"agent_id", uuidToString(task.AgentID),
+				"runtime_id", runtimeID,
+			)
+			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, h.failClaimedTaskBeforeLaunch(
+				r.Context(), task,
+				pooledRuntimeIneligibleMessage,
+				taskfailure.ReasonRuntimeAccessDenied,
+				"error_runtime_access_denied", http.StatusForbidden, "runtime is not pool-eligible for task",
+			)
+		}
+	} else if agent.RuntimeID != task.RuntimeID {
 		slog.Warn("daemon claim: agent runtime changed before delivery; refusing dispatch",
 			"task_id", uuidToString(task.ID),
 			"agent_id", uuidToString(task.AgentID),
@@ -3293,8 +3345,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			taskfailure.ReasonInvalidTaskIdentity,
 			"error_agent_runtime_changed", http.StatusConflict, "agent runtime changed before task delivery",
 		)
-	}
-	if runtime.Visibility == "private" && runtime.OwnerID.Valid && !service.RuntimeAllowsUser(runtime, agent.OwnerID) {
+	} else if runtime.Visibility == "private" && runtime.OwnerID.Valid && !service.RuntimeAllowsUser(runtime, agent.OwnerID) {
 		userMessage := "This private runtime cannot run the assigned agent because the agent and runtime have different owners."
 		if !agent.OwnerID.Valid {
 			userMessage = "This private runtime cannot run the assigned agent because the agent has no owner."

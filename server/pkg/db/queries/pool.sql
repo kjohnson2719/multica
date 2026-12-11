@@ -83,3 +83,17 @@ WHERE i.id = $1
 
 -- name: SetTaskPlacement :exec
 UPDATE agent_task_queue SET placement = sqlc.arg(placement)::jsonb WHERE id = sqlc.arg(id);
+
+-- name: CountAgentActiveTasksOnMachine :one
+-- A pooled agent's capacity-bearing tasks on the claiming runtime's machine:
+-- every runtime sharing its daemon_id (in any workspace), plus the runtime
+-- itself. Same status set as CountRunningTasks. A pooled agent's
+-- max_concurrent_tasks caps it per machine, not across the pool.
+SELECT count(*) FROM agent_task_queue t
+JOIN agent_runtime mr ON mr.id = t.runtime_id
+WHERE t.agent_id = sqlc.arg(agent_id)::uuid
+  AND t.status IN ('dispatched', 'running', 'waiting_local_directory')
+  AND (
+      mr.id = sqlc.arg(runtime_id)::uuid
+      OR mr.daemon_id = (SELECT r.daemon_id FROM agent_runtime r WHERE r.id = sqlc.arg(runtime_id)::uuid)
+  );

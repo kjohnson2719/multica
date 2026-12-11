@@ -45,6 +45,7 @@ const (
 	claimOutcomeRuntimeNoCapacity      = "runtime_no_capacity"
 	claimOutcomeNoRuntime              = "no_runtime"
 	claimOutcomeRuntimeMismatch        = "runtime_mismatch"
+	claimOutcomePoolIneligible         = "pool_ineligible"
 	claimOutcomeErrorGetAgent          = "error_get_agent"
 	claimOutcomeErrorCountRunning      = "error_count_running"
 	claimOutcomeErrorClaim             = "error_claim"
@@ -81,6 +82,7 @@ const (
 	claimReasonRuntimeConcurrencyCap = "runtime_concurrency_cap"
 	claimReasonAgentUnbound          = "agent_unbound"
 	claimReasonAgentRebound          = "agent_rebound"
+	claimReasonPoolIneligible        = "pool_ineligible"
 	claimReasonEmptyCache            = "empty_cache"
 	claimReasonStaleDispatchRecover  = "stale_dispatch_recovered"
 	claimReasonError                 = "error"
@@ -134,6 +136,8 @@ func claimReasonFor(outcome string, scope claimScope) string {
 		return claimReasonAgentRebound
 	case claimOutcomeNoRuntime:
 		return claimReasonAgentUnbound
+	case claimOutcomePoolIneligible:
+		return claimReasonPoolIneligible
 	case claimOutcomeClaimed:
 		return claimReasonClaimed
 	case claimOutcomeEmptyCacheHit:

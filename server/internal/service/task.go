@@ -3996,27 +3996,67 @@ func (s *TaskService) claimTask(ctx context.Context, agentID, runtimeID pgtype.U
 			}
 			return fmt.Errorf("lock agent for task claim: %w", err)
 		}
+		pooled := agent.PlacementMode == "pooled"
 		claimRuntimeID := runtimeID
 		if !claimRuntimeID.Valid {
 			claimRuntimeID = agent.RuntimeID
 		}
-		if !claimRuntimeID.Valid {
-			outcome = "no_runtime"
-			return nil
-		}
-		// A daemon may still hold a stale candidate after the agent is rebound.
-		// Reject it before doing capacity work. ClaimAgentTask repeats the fence
-		// before its state transition; the claim handler then rechecks the freshly
-		// loaded Agent before returning any payload. Runtime mutation paths settle
-		// the remaining queued rows: teardown and revocation cancel them, and
-		// UpdateAgent re-stamps them to the new runtime.
-		if runtimeID.Valid && agent.RuntimeID != runtimeID {
-			outcome = "runtime_mismatch"
-			return nil
+		if pooled {
+			// A pooled agent has no binding to compare against: the runtime
+			// must be one the pool can use at all. Personal machines are
+			// probed with their owner as originator; ClaimAgentTask then admits
+			// only the tasks whose own pool originator is that owner.
+			eligible := false
+			if claimRuntimeID.Valid {
+				runtime, err := qtx.GetAgentRuntime(ctx, claimRuntimeID)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					outcome = claimOutcomeErrorGetAgent
+					return fmt.Errorf("load runtime for pool eligibility: %w", err)
+				}
+				if err == nil {
+					eligible, err = qtx.IsPoolRuntimeEligible(ctx, db.IsPoolRuntimeEligibleParams{
+						AgentID:          agentID,
+						RuntimeID:        claimRuntimeID,
+						OriginatorUserID: runtime.OwnerID,
+					})
+					if err != nil {
+						outcome = claimOutcomeErrorGetAgent
+						return fmt.Errorf("check pool eligibility: %w", err)
+					}
+				}
+			}
+			if !eligible {
+				outcome = claimOutcomePoolIneligible
+				return nil
+			}
+		} else {
+			if !claimRuntimeID.Valid {
+				outcome = "no_runtime"
+				return nil
+			}
+			// A daemon may still hold a stale candidate after the agent is rebound.
+			// Reject it before doing capacity work. ClaimAgentTask repeats the fence
+			// before its state transition; the claim handler then rechecks the freshly
+			// loaded Agent before returning any payload. Runtime mutation paths settle
+			// the remaining queued rows: teardown and revocation cancel them, and
+			// UpdateAgent re-stamps them to the new runtime.
+			if runtimeID.Valid && agent.RuntimeID != runtimeID {
+				outcome = "runtime_mismatch"
+				return nil
+			}
 		}
 
 		t0 = time.Now()
-		running, err := qtx.CountRunningTasks(ctx, agentID)
+		var running int64
+		if pooled {
+			// A pooled agent's cap is per machine.
+			running, err = qtx.CountAgentActiveTasksOnMachine(ctx, db.CountAgentActiveTasksOnMachineParams{
+				AgentID:   agentID,
+				RuntimeID: claimRuntimeID,
+			})
+		} else {
+			running, err = qtx.CountRunningTasks(ctx, agentID)
+		}
 		countRunningMs = time.Since(t0).Milliseconds()
 		if err != nil {
 			outcome = "error_count_running"

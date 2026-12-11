@@ -107,6 +107,24 @@ func placementPoolOriginator(raw []byte) pgtype.UUID {
 	return id
 }
 
+// TaskPoolOriginator is the pool originator recorded on task's placement:
+// the only user whose personal pool machine may run it. Invalid means team
+// servers only.
+func TaskPoolOriginator(task db.AgentTaskQueue) pgtype.UUID {
+	return placementPoolOriginator(task.Placement)
+}
+
+// PooledTaskRuntimeEligible reports whether task's stamped runtime may still
+// run it for pooled agentID, judged against the task's own pool originator.
+// It is a plain read (pool_runtime_eligible is STABLE and takes no locks).
+func PooledTaskRuntimeEligible(ctx context.Context, q *db.Queries, agentID pgtype.UUID, task db.AgentTaskQueue) (bool, error) {
+	return q.IsPoolRuntimeEligible(ctx, db.IsPoolRuntimeEligibleParams{
+		AgentID:          agentID,
+		RuntimeID:        task.RuntimeID,
+		OriginatorUserID: TaskPoolOriginator(task),
+	})
+}
+
 // ReasonAgentPoolNoMachine is the readiness reason for a pooled agent with no
 // eligible machine.
 const ReasonAgentPoolNoMachine = dispatch.ReasonAgentPoolNoMachine

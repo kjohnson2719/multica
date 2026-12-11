@@ -11,6 +11,33 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countAgentActiveTasksOnMachine = `-- name: CountAgentActiveTasksOnMachine :one
+SELECT count(*) FROM agent_task_queue t
+JOIN agent_runtime mr ON mr.id = t.runtime_id
+WHERE t.agent_id = $1::uuid
+  AND t.status IN ('dispatched', 'running', 'waiting_local_directory')
+  AND (
+      mr.id = $2::uuid
+      OR mr.daemon_id = (SELECT r.daemon_id FROM agent_runtime r WHERE r.id = $2::uuid)
+  )
+`
+
+type CountAgentActiveTasksOnMachineParams struct {
+	AgentID   pgtype.UUID `json:"agent_id"`
+	RuntimeID pgtype.UUID `json:"runtime_id"`
+}
+
+// A pooled agent's capacity-bearing tasks on the claiming runtime's machine:
+// every runtime sharing its daemon_id (in any workspace), plus the runtime
+// itself. Same status set as CountRunningTasks. A pooled agent's
+// max_concurrent_tasks caps it per machine, not across the pool.
+func (q *Queries) CountAgentActiveTasksOnMachine(ctx context.Context, arg CountAgentActiveTasksOnMachineParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAgentActiveTasksOnMachine, arg.AgentID, arg.RuntimeID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const getAgentHomeRuntime = `-- name: GetAgentHomeRuntime :one
 SELECT x.runtime_id::uuid AS runtime_id
 FROM (
