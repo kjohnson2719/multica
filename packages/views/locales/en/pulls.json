@@ -28,6 +28,7 @@
     "show_fewer": "Show fewer",
     "hidden_repos": "Hidden repos ({{count}})",
     "unhide": "Unhide",
+    "unhide_repo": "Unhide {{name}}",
     "toast_refresh_failed": "Could not refresh pull requests",
     "toast_save_failed": "Could not save the view",
     "toast_rename_failed": "Could not rename the view",

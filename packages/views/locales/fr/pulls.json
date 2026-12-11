@@ -28,6 +28,7 @@
     "show_fewer": "Afficher moins",
     "hidden_repos": "Dépôts masqués ({{count}})",
     "unhide": "Afficher",
+    "unhide_repo": "Afficher {{name}}",
     "toast_refresh_failed": "Impossible d'actualiser les pull requests",
     "toast_save_failed": "Impossible d'enregistrer la vue",
     "toast_rename_failed": "Impossible de renommer la vue",

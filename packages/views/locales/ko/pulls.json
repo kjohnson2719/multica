@@ -28,6 +28,7 @@
     "show_fewer": "간략히 보기",
     "hidden_repos": "숨긴 저장소 ({{count}})",
     "unhide": "숨김 해제",
+    "unhide_repo": "{{name}} 숨김 해제",
     "toast_refresh_failed": "풀 리퀘스트를 새로고침하지 못했습니다",
     "toast_save_failed": "뷰를 저장하지 못했습니다",
     "toast_rename_failed": "뷰 이름을 바꾸지 못했습니다",

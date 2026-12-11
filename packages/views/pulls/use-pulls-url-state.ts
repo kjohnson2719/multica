@@ -32,8 +32,12 @@ function parse(params: URLSearchParams): PullsUrlState {
   };
 }
 
-function serialize(state: PullsUrlState): string {
-  const params = new URLSearchParams();
+const OWNED = ["view", "repo", "author", "status", "issue", "q", "group"];
+
+/** Writes the owned params over `base`, leaving every other param as it was. */
+function serialize(state: PullsUrlState, base: URLSearchParams): string {
+  const params = new URLSearchParams(base);
+  for (const key of OWNED) params.delete(key);
   if (state.view !== DEFAULT_VIEW) params.set("view", state.view);
   if (state.repo) params.set("repo", state.repo);
   if (state.author) params.set("author", state.author);
@@ -47,7 +51,8 @@ function serialize(state: PullsUrlState): string {
 /**
  * The hub's view state lives in the URL, so it is per tab and bookmarkable.
  * Defaults are omitted from links. Switching view keeps the repo scope but
- * drops the status filter, unless the patch sets it.
+ * drops the status filter (unless the patch sets it) and closes the selected
+ * PR (`pr`). Params the hub does not own are preserved.
  */
 export function usePullsUrlState() {
   const { searchParams, replace } = useNavigation();
@@ -57,13 +62,14 @@ export function usePullsUrlState() {
   const hrefFor = useCallback(
     (patch: Partial<PullsUrlState>): string => {
       const next: PullsUrlState = { ...state, ...patch };
-      if (patch.view !== undefined && patch.view !== state.view && !("status" in patch)) {
-        next.status = null;
-      }
-      const query = serialize(next);
+      const switching = patch.view !== undefined && patch.view !== state.view;
+      if (switching && !("status" in patch)) next.status = null;
+      const kept = new URLSearchParams(searchParams);
+      if (switching) kept.delete("pr");
+      const query = serialize(next, kept);
       return query ? `${base}?${query}` : base;
     },
-    [state, base],
+    [state, base, searchParams],
   );
 
   const set = useCallback(

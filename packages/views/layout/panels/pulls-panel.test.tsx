@@ -14,6 +14,8 @@ vi.mock("@multica/core/api", () => ({
     listPullsHiddenRepos: vi.fn(),
     setPullsHiddenRepos: vi.fn(),
     createPullsView: vi.fn(),
+    updatePullsView: vi.fn(),
+    deletePullsView: vi.fn(),
     refreshPulls: vi.fn(),
   },
 }));
@@ -65,6 +67,28 @@ const ITEMS = [
   pr({ number: 2, repo: "acme/api", author: "octocat", review_decision: "CHANGES_REQUESTED" }),
   pr({ number: 3, repo: "acme/web" }),
 ];
+
+const OWN_VIEW = {
+  id: "v-own",
+  name: "My failing",
+  filters: {
+    repo: "acme/web",
+    status: "ci_failing",
+    author: "octocat",
+    issue: "unlinked",
+    q: "fix",
+    group: "repo",
+  },
+  position: 0,
+  created_by: "u1",
+};
+const OTHER_VIEW = { id: "v-other", name: "Team view", filters: {}, position: 1, created_by: "u2" };
+
+function openMenu(name: string) {
+  const trigger = screen.getByRole("button", { name });
+  fireEvent.pointerDown(trigger, { button: 0 });
+  fireEvent.click(trigger);
+}
 
 function respond(viewer: string | null) {
   vi.mocked(api.listPulls).mockResolvedValue({
@@ -144,6 +168,10 @@ describe("PullsPanel", () => {
     expect(connect).toHaveAttribute("href", "/ws/settings?tab=profile");
     const needs = screen.getByRole("link", { name: /^Needs you/ });
     expect(within(needs).queryByText(/^\d+$/)).toBeNull();
+    for (const name of [/^Mine/, /^Review requested/]) {
+      expect(within(screen.getByRole("link", { name })).queryByText(/^\d+$/)).toBeNull();
+    }
+    expect(within(screen.getByRole("link", { name: /^Everyone/ })).getByText("3")).toBeInTheDocument();
   });
 
   it("hide repo is admin-only", async () => {
@@ -181,9 +209,9 @@ describe("PullsPanel", () => {
     vi.mocked(api.listPullsHiddenRepos).mockResolvedValue(["acme/old"]);
     mount();
     await screen.findByRole("link", { name: /^acme\/api/ });
+    await screen.findByRole("button", { name: "Actions for acme/api" });
 
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Actions for acme/api" }), { button: 0 });
-    fireEvent.click(screen.getByRole("button", { name: "Actions for acme/api" }));
+    openMenu("Actions for acme/api");
     fireEvent.click(await screen.findByRole("menuitem", { name: "Hide repo for everyone" }));
     await vi.waitFor(() =>
       expect(api.setPullsHiddenRepos).toHaveBeenCalledWith(["acme/old", "acme/api"]),
@@ -192,5 +220,92 @@ describe("PullsPanel", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Hidden repos \(1\)/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Unhide acme/old" }));
     await vi.waitFor(() => expect(api.setPullsHiddenRepos).toHaveBeenLastCalledWith([]));
+  });
+
+  it("offers no Hide before the hidden list has loaded, and sends nothing", async () => {
+    member.role = "admin";
+    vi.mocked(api.listPullsHiddenRepos).mockReturnValue(new Promise(() => {}));
+    mount();
+    await screen.findByRole("link", { name: /^acme\/api/ });
+    expect(screen.queryByRole("button", { name: /Actions for acme\/api/ })).toBeNull();
+    expect(api.setPullsHiddenRepos).not.toHaveBeenCalled();
+  });
+
+  it("clears the repo param when the active repo is hidden", async () => {
+    member.role = "admin";
+    const replace = vi.fn();
+    mount("/ws/pulls?repo=acme/api", vi.fn(), replace);
+    await screen.findByRole("button", { name: "Actions for acme/api" });
+    openMenu("Actions for acme/api");
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Hide repo for everyone" }));
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith("/ws/pulls"));
+  });
+
+  describe("saved views", () => {
+    beforeEach(() => {
+      vi.mocked(api.listPullsViews).mockResolvedValue([OWN_VIEW, OTHER_VIEW]);
+      vi.mocked(api.updatePullsView).mockReset().mockResolvedValue(OTHER_VIEW);
+      vi.mocked(api.deletePullsView).mockReset().mockResolvedValue(undefined);
+    });
+
+    it("applies the stored filters when a saved view is clicked", async () => {
+      const push = vi.fn();
+      mount("/ws/pulls?view=mine", push);
+      const row = await screen.findByRole("link", { name: /^My failing/ });
+      const expected =
+        "/ws/pulls?view=v-own&repo=acme%2Fweb&author=octocat&status=ci_failing&issue=unlinked&q=fix&group=repo";
+      expect(row).toHaveAttribute("href", expected);
+      fireEvent.click(row);
+      expect(push).toHaveBeenCalledWith(expected);
+    });
+
+    it("lets a member manage only their own views", async () => {
+      mount();
+      await screen.findByRole("link", { name: /^Team view/ });
+      expect(screen.getByRole("button", { name: "Actions for My failing" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Actions for Team view" })).toBeNull();
+    });
+
+    it("gives the built-in views no menu", async () => {
+      member.role = "admin";
+      mount();
+      await screen.findByRole("link", { name: /^Opened by agents/ });
+      await screen.findByRole("button", { name: "Actions for Team view" });
+      for (const name of ["Opened by agents", "No linked issue", "Quiet for 3+ days"]) {
+        expect(screen.queryByRole("button", { name: `Actions for ${name}` })).toBeNull();
+      }
+    });
+
+    it("lets an admin rename and delete another member's view", async () => {
+      member.role = "admin";
+      mount();
+      await screen.findByRole("button", { name: "Actions for Team view" });
+
+      openMenu("Actions for Team view");
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+      const input = screen.getByRole("textbox");
+      fireEvent.change(input, { target: { value: "Renamed" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await vi.waitFor(() =>
+        expect(api.updatePullsView).toHaveBeenCalledWith("v-other", { name: "Renamed" }),
+      );
+
+      await screen.findByRole("button", { name: "Actions for Team view" });
+      openMenu("Actions for Team view");
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+      await vi.waitFor(() => expect(api.deletePullsView).toHaveBeenCalledWith("v-other"));
+    });
+  });
+
+  describe("url params", () => {
+    it("keeps params it does not own, and closes the selected PR on a view change only", async () => {
+      mount("/ws/pulls?pr=acme%2Fapi%231&repo=acme%2Fapi");
+      const web = await screen.findByRole("link", { name: /^acme\/web/ });
+      expect(web).toHaveAttribute("href", "/ws/pulls?pr=acme%2Fapi%231&repo=acme%2Fweb");
+      expect(screen.getByRole("link", { name: /^Mine/ })).toHaveAttribute(
+        "href",
+        "/ws/pulls?view=mine&repo=acme%2Fapi",
+      );
+    });
   });
 });

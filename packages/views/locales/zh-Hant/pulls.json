@@ -28,6 +28,7 @@
     "show_fewer": "收合",
     "hidden_repos": "已隱藏的儲存庫（{{count}}）",
     "unhide": "取消隱藏",
+    "unhide_repo": "取消隱藏 {{name}}",
     "toast_refresh_failed": "無法重新整理拉取請求",
     "toast_save_failed": "無法儲存檢視",
     "toast_rename_failed": "無法重新命名檢視",

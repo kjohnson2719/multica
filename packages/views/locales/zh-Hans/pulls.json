@@ -28,6 +28,7 @@
     "show_fewer": "收起",
     "hidden_repos": "已隐藏的仓库（{{count}}）",
     "unhide": "取消隐藏",
+    "unhide_repo": "取消隐藏 {{name}}",
     "toast_refresh_failed": "无法刷新拉取请求",
     "toast_save_failed": "无法保存视图",
     "toast_rename_failed": "无法重命名视图",

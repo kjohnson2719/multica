@@ -313,10 +313,12 @@ export function PullsPanel() {
 
   const { data: list } = useQuery(pullsListOptions(wsId));
   const { data: views = EMPTY_VIEWS } = useQuery(pullsViewsOptions(wsId));
-  const { data: hidden = EMPTY_REPOS } = useQuery({
+  const { data: hiddenData, isSuccess: hiddenLoaded } = useQuery({
     ...pullsHiddenReposOptions(wsId),
     enabled: !!wsId && isAdmin,
   });
+  // Hide rewrites the whole list, so it is offered only once the stored list is known.
+  const hidden = hiddenData ?? EMPTY_REPOS;
   const items = list?.items ?? EMPTY_ITEMS;
   const viewer = list?.viewer_login ?? null;
   const notConnected = !!list && viewer === null;
@@ -472,8 +474,15 @@ export function PullsPanel() {
                 count={count}
                 active={state.repo === name}
                 href={hrefFor({ repo: state.repo === name ? null : name })}
-                canHide={isAdmin}
-                onHide={() => hide.mutate([...hidden, name])}
+                canHide={isAdmin && hiddenLoaded}
+                onHide={() =>
+                  hide.mutateAsync([...hidden, name]).then(
+                    () => {
+                      if (state.repo === name) set({ repo: null });
+                    },
+                    () => {},
+                  )
+                }
               />
             ))}
           </PanelList>
@@ -511,7 +520,7 @@ export function PullsPanel() {
                       <span className="min-w-0 flex-1 truncate">{repo}</span>
                       <button
                         type="button"
-                        aria-label={`${tp(($) => $.panel.unhide)} ${repo}`}
+                        aria-label={tp(($) => $.panel.unhide_repo, { name: repo })}
                         onClick={() => unhide.mutate(hidden.filter((r) => r !== repo))}
                         className="shrink-0 rounded-md px-1 outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
                       >

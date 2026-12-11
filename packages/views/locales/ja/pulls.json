@@ -28,6 +28,7 @@
     "show_fewer": "表示を減らす",
     "hidden_repos": "非表示のリポジトリ（{{count}}）",
     "unhide": "再表示",
+    "unhide_repo": "{{name}} を再表示",
     "toast_refresh_failed": "プルリクエストを更新できませんでした",
     "toast_save_failed": "ビューを保存できませんでした",
     "toast_rename_failed": "ビュー名を変更できませんでした",
