@@ -1516,7 +1516,7 @@
     "github_empty": "該安裝下沒有可訪問的倉庫。",
     "github_no_search_results": "已載入的倉庫中沒有匹配項。",
     "github_private": "私有",
-    "github_archived": "已歸檔",
+    "github_select_all": "全選",
     "github_added": "已新增",
     "github_load_more": "載入更多",
     "github_selected_count": "已選擇 {{count}} 個",

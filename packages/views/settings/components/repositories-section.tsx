@@ -206,11 +206,25 @@ export function RepositoriesSection({ connection }: { connection: ReturnType<typ
   );
   const filteredGitHubRepositories = useMemo(() => {
     const search = repositorySearch.trim().toLowerCase();
-    if (!search) return githubRepositories;
-    return githubRepositories.filter((repository) =>
-      repository.full_name.toLowerCase().includes(search),
+    return githubRepositories.filter(
+      (repository) =>
+        !repository.archived &&
+        repository.full_name.toLowerCase().includes(search),
     );
   }, [githubRepositories, repositorySearch]);
+  const selectableGitHubRepositories = useMemo(
+    () =>
+      filteredGitHubRepositories.filter((repository) => {
+        const identity = repositoryIdentity(repository.clone_url);
+        return !identity || !existingRepositoryIdentities.has(identity);
+      }),
+    [filteredGitHubRepositories, existingRepositoryIdentities],
+  );
+  const allGitHubRepositoriesSelected =
+    selectableGitHubRepositories.length > 0 &&
+    selectableGitHubRepositories.every((repository) =>
+      selectedRepositories.has(repository.id),
+    );
 
   useEffect(() => {
     if (
@@ -425,6 +439,17 @@ export function RepositoriesSection({ connection }: { connection: ReturnType<typ
       const next = new Map(current);
       if (checked) next.set(repository.id, repository);
       else next.delete(repository.id);
+      return next;
+    });
+  };
+
+  const toggleAllGitHubRepositories = (checked: boolean) => {
+    setSelectedRepositories((current) => {
+      const next = new Map(current);
+      for (const repository of selectableGitHubRepositories) {
+        if (checked) next.set(repository.id, repository);
+        else next.delete(repository.id);
+      }
       return next;
     });
   };
@@ -752,11 +777,28 @@ export function RepositoriesSection({ connection }: { connection: ReturnType<typ
               </div>
             ) : (
               <div className="divide-y">
+                {selectableGitHubRepositories.length > 0 ? (
+                  <label
+                    htmlFor="github-repository-select-all"
+                    className="flex items-center gap-3 px-6 py-3"
+                  >
+                    <Checkbox
+                      id="github-repository-select-all"
+                      checked={allGitHubRepositoriesSelected}
+                      onCheckedChange={(checked) =>
+                        toggleAllGitHubRepositories(checked === true)
+                      }
+                    />
+                    <span className="text-body font-medium">
+                      {t(($) => $.repositories.github_select_all)}
+                    </span>
+                  </label>
+                ) : null}
                 {filteredGitHubRepositories.map((repository) => {
                   const identity = repositoryIdentity(repository.clone_url);
                   const alreadyAdded =
                     !!identity && existingRepositoryIdentities.has(identity);
-                  const disabled = alreadyAdded || repository.archived;
+                  const disabled = alreadyAdded;
                   return (
                     <label
                       key={repository.id}
@@ -786,11 +828,6 @@ export function RepositoriesSection({ connection }: { connection: ReturnType<typ
                           {repository.private ? (
                             <Badge variant="secondary">
                               {t(($) => $.repositories.github_private)}
-                            </Badge>
-                          ) : null}
-                          {repository.archived ? (
-                            <Badge variant="outline">
-                              {t(($) => $.repositories.github_archived)}
                             </Badge>
                           ) : null}
                           {alreadyAdded ? (
