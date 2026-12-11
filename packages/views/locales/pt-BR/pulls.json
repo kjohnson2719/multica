@@ -219,8 +219,10 @@
     "group_one": "{{group}}, {{count}} PR",
     "group_other": "{{group}}, {{count}} PRs",
     "share": "{{percent}}% desta visualização",
+    "segment": "{{name}}, {{share}}",
     "median_age": "Idade mediana",
     "oldest": "Mais antigo",
+    "pr_ref": "{{repo}} #{{number}}",
     "no_review": "Sem revisão após um dia"
   },
   "insights": {
@@ -247,6 +249,7 @@
     "review_title": "Tempo mediano até a primeira revisão",
     "review_sub": "Horas entre a abertura e a primeira revisão, por semana",
     "median": "Mediana",
+    "end_label": "{{name}}: {{value}}",
     "week_of": "Semana de {{date}}",
     "no_history": "As tendências aparecem depois que a primeira sincronização coletar o histórico",
     "age_title": "Há quanto tempo os PRs estão abertos",
@@ -262,8 +265,11 @@
     "authors_title": "PRs abertos por autor",
     "authors_sub": "Clique em uma barra para ver os PRs dessa pessoa",
     "others": "Outros",
+    "author_open_one": "{{name}}, {{count}} PR aberto",
+    "author_open_other": "{{name}}, {{count}} PRs abertos",
     "load_title": "Revisões pendentes por revisor",
     "load_sub": "Revisões solicitadas ainda não feitas",
+    "waiting": "Revisões pendentes",
     "nothing": "Nada para mostrar neste escopo.",
     "loading": "Carregando insights",
     "load_failed": "Não foi possível carregar os insights"

@@ -211,8 +211,10 @@
     "legend": "凡例",
     "group_other": "{{group}}、{{count}} 件の PR",
     "share": "このビューの {{percent}}%",
+    "segment": "{{name}}、{{share}}",
     "median_age": "経過日数の中央値",
     "oldest": "最も古い PR",
+    "pr_ref": "{{repo}} #{{number}}",
     "no_review": "1 日以上レビューなし"
   },
   "insights": {
@@ -238,6 +240,7 @@
     "review_title": "最初のレビューまでの時間（中央値）",
     "review_sub": "オープンから最初のレビューまでの時間（週ごと）",
     "median": "中央値",
+    "end_label": "{{name}} {{value}}",
     "week_of": "{{date}} の週",
     "no_history": "最初の同期で履歴が集まると、推移が表示されます",
     "age_title": "オープン中の PR の経過期間",
@@ -253,8 +256,10 @@
     "authors_title": "作成者ごとのオープン中の PR",
     "authors_sub": "バーをクリックすると、その人の PR を表示します",
     "others": "その他",
+    "author_open_other": "{{name}}、オープン中の PR {{count}} 件",
     "load_title": "レビュアーごとの未対応レビュー",
     "load_sub": "依頼済みでまだ行われていないレビュー",
+    "waiting": "未対応のレビュー",
     "nothing": "この範囲には表示する内容がありません。",
     "loading": "インサイトを読み込み中",
     "load_failed": "インサイトを読み込めませんでした"

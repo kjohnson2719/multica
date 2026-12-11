@@ -13,15 +13,8 @@ import { useLocale, useT } from "../../i18n";
 import { CollectionPageState } from "../../layout/collection-page";
 import { PAGE_GUTTER } from "../../layout/page-header";
 import { useCompactDuration } from "./pull-row";
-import {
-  AgeChart,
-  ChartCard,
-  FlowChart,
-  HBarChart,
-  ReviewChart,
-  type BarRow,
-  type WeekPoint,
-} from "./insights-charts";
+import { AgeChart, HBarChart, type BarRow } from "./insights-bars";
+import { ChartCard, FlowChart, ReviewChart, type WeekPoint } from "./insights-charts";
 
 const EMPTY_ITEMS: PullItem[] = [];
 
@@ -56,7 +49,9 @@ function Delta({
   lowerIsBetter: boolean;
 }) {
   const { t } = useT("pulls");
-  const diff = Math.round((now - before) * 10) / 10;
+  // Compare the values as shown (one decimal), so equal-looking numbers read as equal.
+  const tenth = (value: number) => Math.round(value * 10);
+  const diff = (tenth(now) - tenth(before)) / 10;
   if (diff === 0) return <>{t(($) => $.insights.same)}</>;
   const up = diff > 0;
   const good = lowerIsBetter ? !up : up;
@@ -95,7 +90,7 @@ function Headline({
       className="grid grid-cols-2 gap-3 @3xl:col-span-2 @3xl:grid-cols-4"
     >
       <Tile label={t(($) => $.insights.open)} value={headline.open}>
-        {t(($) => $.insights.including_drafts, { count: headline.drafts })}
+        {headline.drafts > 0 && t(($) => $.insights.including_drafts, { count: headline.drafts })}
       </Tile>
       <Tile
         label={t(($) => $.insights.first_review)}
@@ -261,7 +256,7 @@ export function InsightsView({
           <HBarChart rows={authorRows} seriesLabel={t(($) => $.insights.open)} onSelect={onAuthor} />
         </ChartCard>
         <ChartCard title={t(($) => $.insights.load_title)} sub={t(($) => $.insights.load_sub)}>
-          <HBarChart rows={loadRows} seriesLabel={t(($) => $.insights.load_title)} />
+          <HBarChart rows={loadRows} seriesLabel={t(($) => $.insights.waiting)} />
         </ChartCard>
       </div>
     </div>

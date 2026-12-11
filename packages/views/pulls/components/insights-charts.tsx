@@ -4,11 +4,7 @@ import { useId, type ReactNode } from "react";
 import {
   Area,
   AreaChart,
-  Bar,
-  BarChart,
   CartesianGrid,
-  Cell,
-  LabelList,
   Line,
   LineChart,
   XAxis,
@@ -67,26 +63,70 @@ export interface WeekPoint {
  * A series' name and last value, right of its last point. `dy` nudges two
  * labels apart when their lines end close together.
  */
-function endLabel(name: string, last: number, format: (value: number) => string, dy = 0) {
+function endLabel(text: (value: number) => string, last: number, dy = 0) {
   return function render({ x, y, index, value }: LabelProps) {
     if (index !== last || typeof x !== "number" || typeof y !== "number") return null;
     if (typeof value !== "number") return null;
     return (
       <text x={x + 8} y={y + dy} dominantBaseline="middle" className="fill-foreground text-caption">
-        {name} {format(value)}
+        {text(value)}
       </text>
     );
   };
 }
 
-const AXIS = { tickLine: false, axisLine: false, tickMargin: 8 } as const;
+export const AXIS = { tickLine: false, axisLine: false, tickMargin: 8 } as const;
 
-/** The tooltip both line charts share: "Week of Oct 19", then each series. */
-function weekTooltip(weekOf: (label: string) => string) {
+/** The merged series is dashed, so the two lines differ by more than lightness. */
+const MERGED_DASH = "4 3";
+
+/** Line-style swatches for the legend and tooltip: solid for opened, dashed for merged. */
+function LineSwatch({ color, dash }: { color: string; dash?: string }) {
+  return (
+    <svg viewBox="0 0 12 12" aria-hidden="true">
+      <line x1="0" y1="6" x2="12" y2="6" stroke={color} strokeWidth={2} strokeDasharray={dash} />
+    </svg>
+  );
+}
+const OpenedSwatch = () => <LineSwatch color="var(--color-opened)" />;
+const MergedSwatch = () => <LineSwatch color="var(--color-merged)" dash="3 2" />;
+
+/**
+ * The tooltip both line charts share: "Week of Oct 19", then each series.
+ * `format` renders a single series' value with its unit; without it the
+ * default rows show plain numbers. The series swatches come from the chart
+ * config's icons, so the indicator stays "dot": "line" would nest the week
+ * label inside a single row, which a custom row drops.
+ */
+function weekTooltip(
+  weekOf: (label: string) => string,
+  format?: { label: string; value: (value: number) => string },
+) {
   return (
     <ChartTooltip
       content={
-        <ChartTooltipContent indicator="line" labelFormatter={(label) => weekOf(String(label))} />
+        <ChartTooltipContent
+          indicator="dot"
+          labelFormatter={(label) => weekOf(String(label))}
+          formatter={
+            format
+              ? (value, _name, item) => (
+                  <>
+                    <span
+                      className="w-1 shrink-0 self-stretch rounded-sm"
+                      style={{ backgroundColor: item.color }}
+                    />
+                    <span className="flex flex-1 items-center justify-between gap-2 leading-none">
+                      <span className="text-muted-foreground">{format.label}</span>
+                      <span className="font-mono font-medium text-foreground tabular-nums">
+                        {format.value(Number(value))}
+                      </span>
+                    </span>
+                  </>
+                )
+              : undefined
+          }
+        />
       }
     />
   );
@@ -102,13 +142,14 @@ export function FlowChart({ data }: { data: WeekPoint[] }) {
   const { t } = useT("pulls");
   const weekOf = useWeekOf();
   const config = {
-    opened: { label: t(($) => $.insights.opened), color: "var(--chart-1)" },
-    merged: { label: t(($) => $.insights.merged), color: "var(--chart-2)" },
+    opened: { label: t(($) => $.insights.opened), color: "var(--chart-1)", icon: OpenedSwatch },
+    merged: { label: t(($) => $.insights.merged), color: "var(--chart-2)", icon: MergedSwatch },
   } satisfies ChartConfig;
   const last = data.length - 1;
   const end = data[last];
   const openedAbove = !end || end.opened >= end.merged;
-  const plain = (value: number) => String(value);
+  const named = (name: string) => (value: number) =>
+    t(($) => $.insights.end_label, { name, value: String(value) });
   return (
     <ChartContainer config={config} className="aspect-auto h-56 w-full">
       <LineChart data={data} margin={{ top: 8, right: 88, left: 0, bottom: 0 }}>
@@ -125,17 +166,18 @@ export function FlowChart({ data }: { data: WeekPoint[] }) {
           dot={false}
           activeDot={{ r: 4 }}
           isAnimationActive={false}
-          label={endLabel(config.opened.label, last, plain, openedAbove ? -7 : 7)}
+          label={endLabel(named(config.opened.label), last, openedAbove ? -7 : 7)}
         />
         <Line
           dataKey="merged"
           type="linear"
           stroke="var(--color-merged)"
           strokeWidth={2}
+          strokeDasharray={MERGED_DASH}
           dot={false}
           activeDot={{ r: 4 }}
           isAnimationActive={false}
-          label={endLabel(config.merged.label, last, plain, openedAbove ? 7 : -7)}
+          label={endLabel(named(config.merged.label), last, openedAbove ? 7 : -7)}
         />
       </LineChart>
     </ChartContainer>
@@ -155,7 +197,7 @@ export function ReviewChart({ data, hours }: { data: WeekPoint[]; hours: (value:
         <CartesianGrid vertical={false} />
         <XAxis dataKey="label" {...AXIS} interval="preserveStartEnd" />
         <YAxis {...AXIS} width="auto" />
-        {weekTooltip(weekOf)}
+        {weekTooltip(weekOf, { label: config.median.label, value: hours })}
         <Area
           dataKey="median"
           type="linear"
@@ -166,107 +208,13 @@ export function ReviewChart({ data, hours }: { data: WeekPoint[]; hours: (value:
           dot={false}
           activeDot={{ r: 4 }}
           isAnimationActive={false}
-          label={endLabel(config.median.label, data.length - 1, hours)}
+          label={endLabel(
+            (value) =>
+              t(($) => $.insights.end_label, { name: config.median.label, value: hours(value) }),
+            data.length - 1,
+          )}
         />
       </AreaChart>
-    </ChartContainer>
-  );
-}
-
-const BUCKET_KEYS = [
-  "under_day",
-  "one_to_three_days",
-  "three_to_seven_days",
-  "one_to_four_weeks",
-  "over_four_weeks",
-] as const;
-/** Buckets from this index on are older than a week. */
-const FIRST_OLD_BUCKET = 3;
-
-/** Open PRs by age; buckets past a week take the second colour. */
-export function AgeChart({ counts }: { counts: number[] }) {
-  const { t } = useT("pulls");
-  const config = {
-    count: { label: t(($) => $.insights.open), color: "var(--chart-1)" },
-  } satisfies ChartConfig;
-  const data = BUCKET_KEYS.map((key, i) => ({
-    label: t(($) => $.insights.buckets[key]),
-    count: counts[i] ?? 0,
-    fill: i >= FIRST_OLD_BUCKET ? "var(--chart-2)" : "var(--chart-1)",
-  }));
-  return (
-    <ChartContainer config={config} className="aspect-auto h-48 w-full">
-      <BarChart data={data} margin={{ top: 16, right: 0, left: 0, bottom: 0 }}>
-        <CartesianGrid vertical={false} />
-        <XAxis dataKey="label" {...AXIS} />
-        <YAxis {...AXIS} allowDecimals={false} width="auto" />
-        <ChartTooltip
-          content={
-            <ChartTooltipContent
-              labelFormatter={(label) => t(($) => $.insights.age_open, { age: String(label) })}
-            />
-          }
-        />
-        <Bar dataKey="count" radius={[3, 3, 0, 0]} isAnimationActive={false}>
-          {data.map((entry) => (
-            <Cell key={entry.label} fill={entry.fill} />
-          ))}
-        </Bar>
-      </BarChart>
-    </ChartContainer>
-  );
-}
-
-export interface BarRow {
-  /** What a click selects (an author login), or null when the row isn't clickable. */
-  key: string | null;
-  name: string;
-  count: number;
-}
-
-const ROW_HEIGHT = 28;
-
-/** Horizontal bars, most first, with the count at each bar's end. */
-export function HBarChart({
-  rows,
-  seriesLabel,
-  onSelect,
-}: {
-  rows: BarRow[];
-  seriesLabel: string;
-  onSelect?: (key: string) => void;
-}) {
-  const { t } = useT("pulls");
-  if (rows.length === 0) {
-    return <p className="text-caption text-muted-foreground">{t(($) => $.insights.nothing)}</p>;
-  }
-  const config = { count: { label: seriesLabel, color: "var(--chart-1)" } } satisfies ChartConfig;
-  return (
-    <ChartContainer
-      config={config}
-      className="aspect-auto w-full"
-      style={{ height: rows.length * ROW_HEIGHT + 8 }}
-      initialDimension={{ width: 320, height: rows.length * ROW_HEIGHT + 8 }}
-    >
-      <BarChart data={rows} layout="vertical" margin={{ top: 4, right: 32, left: 0, bottom: 4 }}>
-        <XAxis type="number" dataKey="count" hide allowDecimals={false} />
-        <YAxis type="category" dataKey="name" {...AXIS} width={120} />
-        <ChartTooltip cursor={false} content={<ChartTooltipContent hideLabel nameKey="count" />} />
-        <Bar
-          dataKey="count"
-          fill="var(--color-count)"
-          radius={[0, 4, 4, 0]}
-          barSize={12}
-          isAnimationActive={false}
-          className={onSelect ? "cursor-pointer" : undefined}
-          onClick={(item) => {
-            const key = (item.payload as BarRow | undefined)?.key;
-            if (onSelect && key) onSelect(key);
-          }}
-        >
-          <LabelList dataKey="count" position="right" className="fill-foreground tabular-nums" />
-        </Bar>
-      </BarChart>
     </ChartContainer>
   );
 }

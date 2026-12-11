@@ -211,8 +211,10 @@
     "legend": "圖例",
     "group_other": "{{group}}，{{count}} 個 PR",
     "share": "佔此檢視的 {{percent}}%",
+    "segment": "{{name}}，{{share}}",
     "median_age": "開啟時長中位數",
     "oldest": "最早的 PR",
+    "pr_ref": "{{repo}} #{{number}}",
     "no_review": "超過一天未審查"
   },
   "insights": {
@@ -238,6 +240,7 @@
     "review_title": "首次審查時長中位數",
     "review_sub": "從開啟到首次審查的小時數，按週統計",
     "median": "中位數",
+    "end_label": "{{name}} {{value}}",
     "week_of": "{{date}} 那一週",
     "no_history": "首次同步收集到歷史資料後，這裡會顯示趨勢",
     "age_title": "開啟中的 PR 已開啟多久",
@@ -253,8 +256,10 @@
     "authors_title": "各作者開啟的 PR",
     "authors_sub": "點擊長條查看此人的 PR",
     "others": "其他",
+    "author_open_other": "{{name}}，{{count}} 個開啟中的 PR",
     "load_title": "各審查者待處理的審查",
     "load_sub": "已請求但尚未給出的審查",
+    "waiting": "待處理的審查",
     "nothing": "此範圍內沒有可顯示的內容。",
     "loading": "正在載入洞察",
     "load_failed": "無法載入洞察"

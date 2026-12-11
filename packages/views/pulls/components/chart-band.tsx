@@ -46,12 +46,14 @@ export function ChartBand({
   const groups = GROUP_ORDER.filter((group) => stats.byGroup[group] > 0).map((group) => {
     const count = stats.byGroup[group];
     const label = t(($) => $.groups[group]);
+    const name = t(($) => $.band.group, { group: label, count });
+    const share = t(($) => $.band.share, { percent: Math.round((count / rows.length) * 100) });
     return {
       group,
       count,
       label,
-      name: t(($) => $.band.group, { group: label, count }),
-      share: t(($) => $.band.share, { percent: Math.round((count / rows.length) * 100) }),
+      name,
+      segment: t(($) => $.band.segment, { name, share }),
       active: status === groupStatus(group),
     };
   });
@@ -88,7 +90,7 @@ export function ChartBand({
                     type="button"
                     // The legend below is the keyboard path; segments are for the pointer.
                     tabIndex={-1}
-                    aria-label={`${g.name}, ${g.share}`}
+                    aria-label={g.segment}
                     onClick={() => toggle(g.group, g.active)}
                     style={{ flexGrow: g.count }}
                     className={cn(
@@ -100,7 +102,7 @@ export function ChartBand({
                 }
               />
               <TooltipContent side="top">
-                {g.name} · {g.share}
+                {g.segment}
               </TooltipContent>
             </Tooltip>
           ))}
@@ -130,7 +132,7 @@ export function ChartBand({
           <Mini label={t(($) => $.band.oldest)}>
             {duration(now - Date.parse(oldest.created_at))}
             <small className="ml-1 text-caption font-normal text-muted-foreground">
-              {oldest.repo} #{oldest.number}
+              {t(($) => $.band.pr_ref, { repo: oldest.repo, number: oldest.number })}
             </small>
           </Mini>
         )}

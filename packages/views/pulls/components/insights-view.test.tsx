@@ -109,6 +109,15 @@ describe("insights view", () => {
     expect(within(flow).getByText("Merged")).toBeInTheDocument();
     expect(within(flow).getByText("Oct 19")).toBeInTheDocument();
 
+    // Merged is dashed so the two lines differ by more than lightness, and
+    // the legend swatches show the same line styles.
+    const curves = [...flow.querySelectorAll("path.recharts-line-curve")];
+    expect(curves.map((curve) => curve.getAttribute("stroke-dasharray"))).toEqual([null, "4 3"]);
+    const swatch = (name: string) =>
+      within(flow).getByText(name).querySelector("svg line")!;
+    expect(swatch("Opened")).not.toHaveAttribute("stroke-dasharray");
+    expect(swatch("Merged")).toHaveAttribute("stroke-dasharray", "3 2");
+
     // Hovering near the last week shows that week's values for both series.
     fireEvent.mouseMove(flow.querySelector(".recharts-wrapper")!, { clientX: 500, clientY: 100 });
     const tip = (await within(flow).findByText("Week of Dec 7")).parentElement!;
@@ -116,6 +125,10 @@ describe("insights view", () => {
 
     const review = screen.getByRole("figure", { name: "Median time to first review" });
     expect(within(review).getByText("Median 5.7h")).toBeInTheDocument();
+    // The review tooltip carries the unit.
+    fireEvent.mouseMove(review.querySelector(".recharts-wrapper")!, { clientX: 500, clientY: 100 });
+    const reviewTip = (await within(review).findByText("Week of Dec 7")).parentElement!;
+    expect(reviewTip).toHaveTextContent("Week of Dec 7Median5.7h");
 
     // One open PR per age bucket; the two past a week take the second colour.
     const age = screen.getByRole("figure", { name: "How long open PRs have been open" });
@@ -137,6 +150,32 @@ describe("insights view", () => {
       (tick) => tick.textContent,
     );
     expect(names).toEqual(["hubot", "octocat"]);
+    // Reviewers are not a drill-down, so their names are not buttons.
+    expect(within(load).queryByRole("button")).toBeNull();
+    // A bar's tooltip names its row and the series.
+    fireEvent.mouseMove(load.querySelector(".recharts-wrapper")!, { clientX: 300, clientY: 10 });
+    await within(load).findByText("Reviews waiting");
+    expect(load.querySelector(".recharts-tooltip-wrapper")).toHaveTextContent("hubotReviews waiting2");
+  });
+
+  it("compares medians as shown and hides a zero draft count", async () => {
+    vi.mocked(api.getPullsInsights).mockResolvedValue({
+      ...INSIGHTS,
+      headline: {
+        ...INSIGHTS.headline,
+        drafts: 0,
+        median_first_review_hours: 7.44,
+        prev_median_first_review_hours: 7.36,
+      },
+    });
+    mountPullsPage("/ws/pulls?view=insights");
+    await screen.findByText("Open pull requests");
+    // Both show as 7.4h, so the change reads as none rather than 0.1h.
+    const review = within(tile("Median time to first review"));
+    expect(review.getByText("7.4h")).toBeInTheDocument();
+    expect(review.getByText("Same as last week")).toBeInTheDocument();
+    expect(review.queryByRole("img")).toBeNull();
+    expect(tile("Open pull requests")).not.toHaveTextContent(/Including/);
   });
 
   it("says when a week matched the last and hides the change without history", async () => {
@@ -176,6 +215,44 @@ describe("insights view", () => {
     await waitFor(() => expect(params().get("view")).toBe("everyone"));
     expect(params().get("author")).toBe("octocat");
     expect(params().get("repo")).toBe("acme/api");
+  });
+
+  it("opens an author's PRs from the keyboard", async () => {
+    const { params } = mountPullsPage("/ws/pulls?view=insights&repo=acme%2Fapi");
+    const chart = await screen.findByRole("figure", { name: "Open PRs per author" });
+    const monalisa = await within(chart).findByRole("button", { name: "monalisa, 1 open PR" });
+    expect(within(chart).getByRole("button", { name: "octocat (you), 3 open PRs" })).toHaveAttribute(
+      "tabindex",
+      "0",
+    );
+    fireEvent.keyDown(monalisa, { key: "Enter" });
+    await waitFor(() => expect(params().get("author")).toBe("monalisa"));
+    expect(params().get("view")).toBe("everyone");
+    expect(params().get("repo")).toBe("acme/api");
+  });
+
+  it("keeps the Others row out of the drill-down", async () => {
+    const authors = ["a1", "a2", "a3", "a4", "a5", "a6", "a7"];
+    vi.mocked(api.listPulls).mockResolvedValue({
+      items: authors.map((author, i) => pr({ number: i + 1, author })),
+      viewer_login: "octocat",
+      synced_at: iso(0),
+      stale_repos: [],
+      pending: false,
+    });
+    mountPullsPage("/ws/pulls?view=insights");
+    const chart = await screen.findByRole("figure", { name: "Open PRs per author" });
+    expect(await within(chart).findAllByRole("button")).toHaveLength(6);
+    const others = within(chart).getByText("Others");
+    expect(others).not.toHaveAttribute("role");
+    expect(others).not.toHaveAttribute("tabindex");
+  });
+
+  it("opens an author's PRs with Space too", async () => {
+    const { params } = mountPullsPage("/ws/pulls?view=insights");
+    const chart = await screen.findByRole("figure", { name: "Open PRs per author" });
+    fireEvent.keyDown(await within(chart).findByRole("button", { name: /^octocat/ }), { key: " " });
+    await waitFor(() => expect(params().get("author")).toBe("octocat"));
   });
 
   it("empty history shows notice", async () => {

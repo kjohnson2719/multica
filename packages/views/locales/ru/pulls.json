@@ -235,8 +235,10 @@
     "group_many": "{{group}}, {{count}} PR",
     "group_other": "{{group}}, {{count}} PR",
     "share": "{{percent}}% этого представления",
+    "segment": "{{name}}, {{share}}",
     "median_age": "Медианный возраст",
     "oldest": "Самый старый",
+    "pr_ref": "{{repo}} #{{number}}",
     "no_review": "Без ревью больше суток"
   },
   "insights": {
@@ -265,6 +267,7 @@
     "review_title": "Медианное время до первого ревью",
     "review_sub": "Часы от открытия до первого ревью, по неделям",
     "median": "Медиана",
+    "end_label": "{{name}}: {{value}}",
     "week_of": "Неделя с {{date}}",
     "no_history": "Тренды появятся, когда первая синхронизация соберёт историю",
     "age_title": "Сколько открыты PR",
@@ -280,8 +283,13 @@
     "authors_title": "Открытые PR по авторам",
     "authors_sub": "Нажмите на столбец, чтобы увидеть PR этого человека",
     "others": "Остальные",
+    "author_open_one": "{{name}}, {{count}} открытый PR",
+    "author_open_few": "{{name}}, {{count}} открытых PR",
+    "author_open_many": "{{name}}, {{count}} открытых PR",
+    "author_open_other": "{{name}}, {{count}} открытых PR",
     "load_title": "Ожидающие ревью по ревьюерам",
     "load_sub": "Запрошенные, но ещё не сделанные ревью",
+    "waiting": "Ожидающие ревью",
     "nothing": "Для этой области нечего показать.",
     "loading": "Загрузка аналитики",
     "load_failed": "Не удалось загрузить аналитику"

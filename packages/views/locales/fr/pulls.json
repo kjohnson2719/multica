@@ -219,8 +219,10 @@
     "group_one": "{{group}}, {{count}} PR",
     "group_other": "{{group}}, {{count}} PR",
     "share": "{{percent}} % de cette vue",
+    "segment": "{{name}}, {{share}}",
     "median_age": "Âge médian",
     "oldest": "La plus ancienne",
+    "pr_ref": "{{repo}} #{{number}}",
     "no_review": "Sans revue après un jour"
   },
   "insights": {
@@ -247,6 +249,7 @@
     "review_title": "Délai médian avant la première revue",
     "review_sub": "Heures entre l'ouverture et la première revue, par semaine",
     "median": "Médiane",
+    "end_label": "{{name}} : {{value}}",
     "week_of": "Semaine du {{date}}",
     "no_history": "Les tendances apparaîtront quand la première synchronisation aura collecté l'historique",
     "age_title": "Depuis combien de temps les PR sont ouvertes",
@@ -262,8 +265,11 @@
     "authors_title": "PR ouvertes par auteur",
     "authors_sub": "Cliquez sur une barre pour voir les PR de cette personne",
     "others": "Autres",
+    "author_open_one": "{{name}}, {{count}} PR ouverte",
+    "author_open_other": "{{name}}, {{count}} PR ouvertes",
     "load_title": "Revues en attente, par relecteur",
     "load_sub": "Revues demandées pas encore faites",
+    "waiting": "Revues en attente",
     "nothing": "Rien à afficher pour ce périmètre.",
     "loading": "Chargement des statistiques",
     "load_failed": "Impossible de charger les statistiques"

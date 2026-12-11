@@ -211,8 +211,10 @@
     "legend": "图例",
     "group_other": "{{group}}，{{count}} 个 PR",
     "share": "占此视图的 {{percent}}%",
+    "segment": "{{name}}，{{share}}",
     "median_age": "打开时长中位数",
     "oldest": "最早的 PR",
+    "pr_ref": "{{repo}} #{{number}}",
     "no_review": "超过一天无审查"
   },
   "insights": {
@@ -238,6 +240,7 @@
     "review_title": "首次审查时长中位数",
     "review_sub": "从打开到首次审查的小时数，按周统计",
     "median": "中位数",
+    "end_label": "{{name}} {{value}}",
     "week_of": "{{date}} 那一周",
     "no_history": "首次同步收集到历史数据后，这里会显示趋势",
     "age_title": "打开的 PR 已打开多久",
@@ -253,8 +256,10 @@
     "authors_title": "各作者打开的 PR",
     "authors_sub": "点击条形查看此人的 PR",
     "others": "其他",
+    "author_open_other": "{{name}}，{{count}} 个打开的 PR",
     "load_title": "各审查者待处理的审查",
     "load_sub": "已请求但尚未给出的审查",
+    "waiting": "待处理的审查",
     "nothing": "此范围内没有可显示的内容。",
     "loading": "正在加载洞察",
     "load_failed": "无法加载洞察"

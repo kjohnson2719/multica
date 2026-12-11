@@ -219,8 +219,10 @@
     "group_one": "{{group}}, {{count}} PR",
     "group_other": "{{group}}, {{count}} PRs",
     "share": "{{percent}}% of this view",
+    "segment": "{{name}}, {{share}}",
     "median_age": "Median age",
     "oldest": "Oldest",
+    "pr_ref": "{{repo}} #{{number}}",
     "no_review": "No review after a day"
   },
   "insights": {
@@ -247,6 +249,7 @@
     "review_title": "Median time to first review",
     "review_sub": "Hours from opening to the first review, per week",
     "median": "Median",
+    "end_label": "{{name}} {{value}}",
     "week_of": "Week of {{date}}",
     "no_history": "Trends appear after the first sync collects history",
     "age_title": "How long open PRs have been open",
@@ -262,8 +265,11 @@
     "authors_title": "Open PRs per author",
     "authors_sub": "Click a bar to see that person's PRs",
     "others": "Others",
+    "author_open_one": "{{name}}, {{count}} open PR",
+    "author_open_other": "{{name}}, {{count}} open PRs",
     "load_title": "Reviews waiting, per reviewer",
     "load_sub": "Requested reviews not yet given",
+    "waiting": "Reviews waiting",
     "nothing": "Nothing to show for this scope.",
     "loading": "Loading insights",
     "load_failed": "Couldn't load insights"

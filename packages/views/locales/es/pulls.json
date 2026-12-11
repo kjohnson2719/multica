@@ -219,8 +219,10 @@
     "group_one": "{{group}}, {{count}} PR",
     "group_other": "{{group}}, {{count}} PRs",
     "share": "{{percent}} % de esta vista",
+    "segment": "{{name}}, {{share}}",
     "median_age": "Antigüedad mediana",
     "oldest": "Más antiguo",
+    "pr_ref": "{{repo}} #{{number}}",
     "no_review": "Sin revisión tras un día"
   },
   "insights": {
@@ -247,6 +249,7 @@
     "review_title": "Mediana hasta la primera revisión",
     "review_sub": "Horas desde la apertura hasta la primera revisión, por semana",
     "median": "Mediana",
+    "end_label": "{{name}}: {{value}}",
     "week_of": "Semana del {{date}}",
     "no_history": "Las tendencias aparecerán cuando la primera sincronización reúna el historial",
     "age_title": "Cuánto tiempo llevan abiertos los PRs",
@@ -262,8 +265,11 @@
     "authors_title": "PRs abiertos por autor",
     "authors_sub": "Haz clic en una barra para ver los PRs de esa persona",
     "others": "Otros",
+    "author_open_one": "{{name}}, {{count}} PR abierto",
+    "author_open_other": "{{name}}, {{count}} PRs abiertos",
     "load_title": "Revisiones pendientes por revisor",
     "load_sub": "Revisiones solicitadas que aún no se han hecho",
+    "waiting": "Revisiones pendientes",
     "nothing": "No hay nada que mostrar en este ámbito.",
     "loading": "Cargando estadísticas",
     "load_failed": "No se pudieron cargar las estadísticas"
