@@ -121,9 +121,10 @@ func newPRHubFixture(t *testing.T, manager *prhub.Manager) *prHubFixture {
 	})
 	f.Cleanup(t, `DELETE FROM pr_hub_pull_request WHERE workspace_id = $1`, f.WorkspaceID)
 	f.Cleanup(t, `DELETE FROM pr_hub_hidden_repo WHERE workspace_id = $1`, f.WorkspaceID)
-	// Registered in this order so the link rows go before the PR rows.
+	// Registered in this order so the link rows (found through their PR rows,
+	// which outlive the issues the test body deleted earlier) go first.
 	f.Cleanup(t, `DELETE FROM github_pull_request WHERE workspace_id = $1`, f.WorkspaceID)
-	f.Cleanup(t, `DELETE FROM issue_pull_request WHERE issue_id IN (SELECT id FROM issue WHERE workspace_id = $1)`, f.WorkspaceID)
+	f.Cleanup(t, `DELETE FROM issue_pull_request WHERE pull_request_id IN (SELECT id FROM github_pull_request WHERE workspace_id = $1)`, f.WorkspaceID)
 
 	orig := testHandler.PRHub
 	testHandler.PRHub = manager
