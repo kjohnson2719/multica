@@ -60,8 +60,8 @@ func TestConfigExposesPRHubFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	on, published := cfg.FeatureFlags["pr_hub"]
-	if !published || on {
-		t.Fatalf("pr_hub: want published as false, got published=%v on=%v", published, on)
+	if !published || !on {
+		t.Fatalf("pr_hub: want published as true by default, got published=%v on=%v", published, on)
 	}
 }
 
