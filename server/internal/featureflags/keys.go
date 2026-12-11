@@ -24,7 +24,8 @@ const (
 	// mutate an immutable execution manifest that is already in flight.
 	PluginsV1 = "plugins_v1"
 	// AgentPoolsV1 gates pooled agents: agents with no bound runtime whose
-	// runs are placed on any eligible machine. Off by default.
+	// runs are placed on any eligible machine. On by default;
+	// FF_AGENT_POOLS_V1=off hides the pool controls again.
 	AgentPoolsV1 = "agent_pools_v1"
 	// LocalSearchIndex gates the sync endpoints behind Web/Desktop local search
 	// (MUL-7754). On by default. Turning it off (FF_LOCAL_SEARCH_INDEX=off)
@@ -70,7 +71,8 @@ const (
 	// it too.
 	docsCompat = "docs_v1"
 	// PRHub gates the pull request hub: its routes, its GitHub sync and the
-	// frontend entry point. Deployment-wide, off by default.
+	// frontend entry point. Deployment-wide, on by default; FF_PR_HUB=off
+	// turns it off.
 	PRHub = "pr_hub"
 )
 
@@ -78,8 +80,6 @@ var frontendPublicFlags = []string{
 	BillingWorkspaceSubscriptions,
 	ComposioMCPApps,
 	PluginsV1,
-	AgentPoolsV1,
-	PRHub,
 }
 
 func BillingWorkspaceSubscriptionsEnabled(ctx context.Context, flags *featureflag.Service) bool {
@@ -95,11 +95,11 @@ func PluginsV1Enabled(ctx context.Context, flags *featureflag.Service) bool {
 }
 
 func AgentPoolsV1Enabled(ctx context.Context, flags *featureflag.Service) bool {
-	return flags.IsEnabled(ctx, AgentPoolsV1, false)
+	return flags.IsEnabled(ctx, AgentPoolsV1, true)
 }
 
 func PRHubEnabled(ctx context.Context, flags *featureflag.Service) bool {
-	return flags.IsEnabled(ctx, PRHub, false)
+	return flags.IsEnabled(ctx, PRHub, true)
 }
 
 func LocalSearchIndexEnabled(ctx context.Context, flags *featureflag.Service) bool {
@@ -115,11 +115,13 @@ func DashboardHistory365dEnabled(ctx context.Context, flags *featureflag.Service
 }
 
 func EvaluateFrontendPublicFlags(ctx context.Context, flags *featureflag.Service) map[string]bool {
-	out := make(map[string]bool, len(frontendPublicFlags)+6)
+	out := make(map[string]bool, len(frontendPublicFlags)+8)
 	for _, key := range frontendPublicFlags {
 		out[key] = flags.IsEnabled(ctx, key, false)
 	}
 	out[DashboardHistory365d] = DashboardHistory365dEnabled(ctx, flags)
+	out[AgentPoolsV1] = AgentPoolsV1Enabled(ctx, flags)
+	out[PRHub] = PRHubEnabled(ctx, flags)
 	out[agentBuilderCompat] = true
 	out[agentSkillTogglesCompat] = true
 	out[resourceLabelsCompat] = true
