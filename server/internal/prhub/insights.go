@@ -39,10 +39,11 @@ func weekStart(t time.Time) time.Time {
 	return day.AddDate(0, 0, -((int(day.Weekday()) + 6) % 7))
 }
 
-// ComputeInsights buckets the rows into the eight weeks ending with the one
-// containing now. Rows outside that window only count towards the open
-// headline numbers.
-func ComputeInsights(rows []db.PrHubPullRequest, now time.Time) Insights {
+// ComputeInsights buckets history into the eight weeks ending with the one
+// containing now. The headline open, draft and open-over-a-week counts come
+// from open, which must hold every currently open or draft pull request, not
+// just those within the window.
+func ComputeInsights(history, open []db.PrHubPullRequest, now time.Time) Insights {
 	var out Insights
 	current := weekStart(now)
 	first := current.AddDate(0, 0, -7*(InsightWeeks-1))
@@ -58,8 +59,7 @@ func ComputeInsights(rows []db.PrHubPullRequest, now time.Time) Insights {
 	}
 
 	var reviewHours [InsightWeeks][]float64
-	weekAgo := now.Add(-7 * 24 * time.Hour)
-	for _, pr := range rows {
+	for _, pr := range history {
 		if pr.GhCreatedAt.Valid {
 			if i := bucket(pr.GhCreatedAt.Time); i >= 0 {
 				out.Weeks[i].Opened++
@@ -75,14 +75,18 @@ func ComputeInsights(rows []db.PrHubPullRequest, now time.Time) Insights {
 				reviewHours[i] = append(reviewHours[i], pr.FirstReviewAt.Time.Sub(pr.GhCreatedAt.Time).Hours())
 			}
 		}
-		if pr.State == "open" || pr.State == "draft" {
-			out.Headline.Open++
-			if pr.State == "draft" {
-				out.Headline.Drafts++
-			}
-			if pr.GhCreatedAt.Valid && pr.GhCreatedAt.Time.Before(weekAgo) {
-				out.Headline.OpenOverWeek++
-			}
+	}
+	weekAgo := now.Add(-7 * 24 * time.Hour)
+	for _, pr := range open {
+		if pr.State != "open" && pr.State != "draft" {
+			continue
+		}
+		out.Headline.Open++
+		if pr.State == "draft" {
+			out.Headline.Drafts++
+		}
+		if pr.GhCreatedAt.Valid && pr.GhCreatedAt.Time.Before(weekAgo) {
+			out.Headline.OpenOverWeek++
 		}
 	}
 	for i := range out.Weeks {

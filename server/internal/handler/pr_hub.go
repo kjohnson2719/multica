@@ -368,13 +368,21 @@ func (h *Handler) GetPullRequestInsights(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "failed to compute insights")
 		return
 	}
+	open, err := h.Queries.ListPRHubOpenPullRequests(ctx, wsUUID)
+	if err != nil {
+		slog.Warn("pr hub insights failed", "step", "open pull requests", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to compute insights")
+		return
+	}
 	if repo != "" {
-		rows = slices.DeleteFunc(rows, func(pr db.PrHubPullRequest) bool {
+		otherRepo := func(pr db.PrHubPullRequest) bool {
 			return !strings.EqualFold(pr.RepoOwner, owner) || !strings.EqualFold(pr.RepoName, name)
-		})
+		}
+		rows = slices.DeleteFunc(rows, otherRepo)
+		open = slices.DeleteFunc(open, otherRepo)
 	}
 
-	in := prhub.ComputeInsights(rows, now)
+	in := prhub.ComputeInsights(rows, open, now)
 	resp := PRHubInsightsResponse{
 		Weeks: make([]PRHubWeek, 0, len(in.Weeks)),
 		Headline: PRHubHeadline{

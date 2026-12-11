@@ -378,6 +378,7 @@ func TestInsightsEndpointRepoScope(t *testing.T) {
 	seed("acme/api", 2, "draft", time.Hour, 0)
 	seed("acme/web", 1, "open", 12*24*time.Hour, 0)
 	seed("acme/web", 2, "open", 13*24*time.Hour, 0)
+	seed("acme/web", 3, "open", 90*24*time.Hour, 0) // older than the weekly window
 
 	get := func(query string) (int, PRHubInsightsResponse) {
 		req := newRequest(http.MethodGet, "/api/pull-requests/insights"+query, nil)
@@ -394,7 +395,7 @@ func TestInsightsEndpointRepoScope(t *testing.T) {
 	}
 
 	_, all := get("")
-	if len(all.Weeks) != 8 || all.Headline.Open != 4 || all.Headline.Drafts != 1 || all.Headline.OpenOverWeek != 3 {
+	if len(all.Weeks) != 8 || all.Headline.Open != 5 || all.Headline.Drafts != 1 || all.Headline.OpenOverWeek != 4 {
 		t.Fatalf("workspace-wide headline = %+v (weeks %d)", all.Headline, len(all.Weeks))
 	}
 	_, api := get("?repo=acme/api")
@@ -402,7 +403,7 @@ func TestInsightsEndpointRepoScope(t *testing.T) {
 		t.Fatalf("acme/api headline = %+v", api.Headline)
 	}
 	_, mixed := get("?repo=ACME/Web")
-	if mixed.Headline.Open != 2 {
+	if mixed.Headline.Open != 3 {
 		t.Fatalf("repo filter is not case-insensitive: %+v", mixed.Headline)
 	}
 	for _, bad := range []string{"?repo=acme", "?repo=/api", "?repo=acme/", "?repo=a/b/c"} {

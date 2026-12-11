@@ -33,7 +33,13 @@ func TestComputeInsightsBuckets(t *testing.T) {
 		// Outside the eight-week window: not bucketed.
 		{State: "merged", GhCreatedAt: ts(at("2026-01-01T00:00:00Z")), MergedAt: ts(at("2026-01-02T00:00:00Z"))},
 	}
-	got := ComputeInsights(rows, now)
+	var open []db.PrHubPullRequest
+	for _, pr := range rows {
+		if pr.State == "open" || pr.State == "draft" {
+			open = append(open, pr)
+		}
+	}
+	got := ComputeInsights(rows, open, now)
 
 	if len(got.Weeks) != 8 {
 		t.Fatalf("weeks = %d, want 8", len(got.Weeks))
@@ -83,7 +89,7 @@ func TestComputeInsightsMondayBoundaryAndRounding(t *testing.T) {
 		{GhCreatedAt: ts(at("2026-12-01T00:00:00Z")), FirstReviewAt: ts(at("2026-12-08T01:00:00Z"))},
 		{GhCreatedAt: ts(at("2026-12-01T00:00:00Z")), FirstReviewAt: ts(at("2026-12-08T01:10:00Z"))},
 	}
-	got := ComputeInsights(rows, now)
+	got := ComputeInsights(rows, nil, now)
 	if !got.Weeks[7].WeekStart.Equal(at("2026-12-07T00:00:00Z")) {
 		t.Fatalf("Sunday maps to week %v", got.Weeks[7].WeekStart)
 	}
@@ -97,7 +103,7 @@ func TestComputeInsightsMondayBoundaryAndRounding(t *testing.T) {
 }
 
 func TestComputeInsightsEmptyMedianIsNil(t *testing.T) {
-	got := ComputeInsights(nil, at("2026-12-09T12:00:00Z"))
+	got := ComputeInsights(nil, nil, at("2026-12-09T12:00:00Z"))
 	for i, w := range got.Weeks {
 		if w.MedianFirstReviewHours != nil || w.Opened != 0 || w.Merged != 0 {
 			t.Fatalf("week %d not empty: %+v", i, w)
@@ -105,5 +111,19 @@ func TestComputeInsightsEmptyMedianIsNil(t *testing.T) {
 	}
 	if got.Headline.MedianFirstReviewHours != nil || got.Headline.PrevMedianFirstReviewHours != nil {
 		t.Fatalf("headline medians not nil: %+v", got.Headline)
+	}
+}
+
+func TestComputeInsightsOpenSetIncludesOldPRs(t *testing.T) {
+	now := at("2026-12-09T12:00:00Z")
+	old := db.PrHubPullRequest{State: "open", GhCreatedAt: ts(at("2026-09-10T00:00:00Z"))}
+	got := ComputeInsights(nil, []db.PrHubPullRequest{old}, now)
+	if got.Headline.Open != 1 || got.Headline.OpenOverWeek != 1 {
+		t.Fatalf("headline open=%d over=%d, want 1 and 1", got.Headline.Open, got.Headline.OpenOverWeek)
+	}
+	for i, w := range got.Weeks {
+		if w.Opened != 0 {
+			t.Fatalf("week %d opened = %d, want 0", i, w.Opened)
+		}
 	}
 }
