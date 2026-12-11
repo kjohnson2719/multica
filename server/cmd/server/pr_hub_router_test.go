@@ -40,8 +40,9 @@ func TestListPullRequestsGuestForbidden(t *testing.T) {
 
 // TestPRHubActionsRequireHumanActor assembles the real router with the hub
 // flag on: an agent's task token is refused the link, create-issue and
-// hand-off routes, while the owner's own session reaches the handlers (404
-// here only because no pull request is synced).
+// hand-off routes and the hidden-repo and saved-view writes, while the
+// owner's own session reaches the handlers (404 on the pull request actions
+// only because no pull request is synced).
 func TestPRHubActionsRequireHumanActor(t *testing.T) {
 	if testPool == nil {
 		t.Skip("no database connection")
@@ -77,6 +78,30 @@ func TestPRHubActionsRequireHumanActor(t *testing.T) {
 			want  int
 		}{{taskToken, http.StatusForbidden}, {testToken, http.StatusNotFound}} {
 			req := dbfx.JSONRequest(http.MethodPost, path, body)
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			req.Header.Set("X-Workspace-ID", f.WorkspaceID)
+			dbfx.Call(t, router.ServeHTTP, req).Want(tc.want)
+		}
+	}
+
+	f.Cleanup(t, `DELETE FROM pr_hub_hidden_repo WHERE workspace_id = $1`, f.WorkspaceID)
+	f.Cleanup(t, `DELETE FROM pr_hub_saved_view WHERE workspace_id = $1`, f.WorkspaceID)
+	missingView := "/api/pull-requests/views/" + uuid.NewString()
+	for _, w := range []struct {
+		method, path string
+		body         any
+		owner        int
+	}{
+		{http.MethodPut, "/api/pull-requests/hidden-repos", map[string][]string{"repos": {"acme/api"}}, http.StatusOK},
+		{http.MethodPost, "/api/pull-requests/views", map[string]any{"name": "Mine", "filters": map[string]any{}}, http.StatusCreated},
+		{http.MethodPatch, missingView, map[string]any{"name": "Renamed"}, http.StatusNotFound},
+		{http.MethodDelete, missingView, nil, http.StatusNotFound},
+	} {
+		for _, tc := range []struct {
+			token string
+			want  int
+		}{{taskToken, http.StatusForbidden}, {testToken, w.owner}} {
+			req := dbfx.JSONRequest(w.method, w.path, w.body)
 			req.Header.Set("Authorization", "Bearer "+tc.token)
 			req.Header.Set("X-Workspace-ID", f.WorkspaceID)
 			dbfx.Call(t, router.ServeHTTP, req).Want(tc.want)
