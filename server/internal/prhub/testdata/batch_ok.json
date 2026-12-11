@@ -1,0 +1,59 @@
+{
+  "data": {
+    "r0": {
+      "open": {
+        "pageInfo": {"hasNextPage": true},
+        "nodes": [
+          {
+            "id": "PR_node_1", "number": 7, "url": "https://github.com/acme/api/pull/7",
+            "title": "Add pagination", "state": "OPEN", "isDraft": true,
+            "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-02T10:00:00Z",
+            "mergedAt": null, "closedAt": null,
+            "additions": 214, "deletions": 30, "changedFiles": 9,
+            "author": {"__typename": "User", "login": "octocat"},
+            "headRefName": "feature/paging", "headRefOid": "abc123", "baseRefName": "main",
+            "reviewDecision": null,
+            "reviewRequests": {"nodes": [
+              {"requestedReviewer": {"login": "hubot"}},
+              {"requestedReviewer": {"slug": "frontend", "organization": {"login": "acme"}}},
+              null
+            ]},
+            "latestOpinionatedReviews": {"nodes": [
+              {"author": {"login": "hubot"}, "state": "APPROVED", "submittedAt": "2026-12-02T08:00:00Z"},
+              {"author": {"login": "monalisa"}, "state": "CHANGES_REQUESTED", "submittedAt": "2026-12-02T09:00:00Z"}
+            ]},
+            "reviews": {"nodes": [
+              {"submittedAt": "2026-12-01T12:00:00Z", "author": {"login": "octocat"}},
+              {"submittedAt": "2026-12-01T13:00:00Z", "author": {"login": "hubot"}}
+            ]},
+            "statusCheckRollup": {"state": "FAILURE"},
+            "mergeable": "CONFLICTING"
+          }
+        ]
+      },
+      "recent": {
+        "nodes": [
+          {
+            "id": "PR_node_2", "number": 5, "url": "https://github.com/acme/api/pull/5",
+            "title": "Bump deps", "state": "MERGED", "isDraft": false,
+            "createdAt": "2026-11-20T10:00:00Z", "updatedAt": "2026-11-21T10:00:00Z",
+            "mergedAt": "2026-11-21T10:00:00Z", "closedAt": "2026-11-21T10:00:00Z",
+            "additions": 3, "deletions": 3, "changedFiles": 1,
+            "author": {"__typename": "Bot", "login": "dependabot"},
+            "headRefName": "deps", "headRefOid": "def456", "baseRefName": "main",
+            "reviewDecision": "APPROVED",
+            "reviewRequests": {"nodes": []},
+            "latestOpinionatedReviews": {"nodes": []},
+            "reviews": {"nodes": []},
+            "statusCheckRollup": null,
+            "mergeable": "UNKNOWN"
+          }
+        ]
+      }
+    },
+    "r1": {
+      "open": {"pageInfo": {"hasNextPage": false}, "nodes": []},
+      "recent": {"nodes": []}
+    }
+  }
+}

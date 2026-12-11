@@ -2,6 +2,7 @@
   "nav": {
     "inbox": "Inbox",
     "chat": "Chat",
+    "pulls": "Pull requests",
     "my_issues": "My issues",
     "issues": "Issues",
     "projects": "Projects",
@@ -106,6 +107,7 @@
     "work": "Work",
     "team": "Team",
     "chat": "Chat",
+    "pulls": "PRs",
     "autopilots": "Auto",
     "switch_workspace": "Switch workspace",
     "pin_workspace": "Pin workspace",
@@ -223,6 +225,10 @@
       "all": "All autopilots",
       "list": "Autopilots",
       "templates": "From a template"
+    },
+    "pulls": {
+      "views": "Views",
+      "repos": "Repos"
     }
   },
   "account": {

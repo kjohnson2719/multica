@@ -2,6 +2,7 @@
   "nav": {
     "inbox": "Boîte de réception",
     "chat": "Discussion",
+    "pulls": "Pull requests",
     "my_issues": "Mes tâches",
     "issues": "Tâches",
     "projects": "Projets",
@@ -106,6 +107,7 @@
     "work": "Travail",
     "team": "Équipe",
     "chat": "Chat",
+    "pulls": "PR",
     "autopilots": "Auto",
     "switch_workspace": "Changer d'espace de travail",
     "pin_workspace": "Épingler l’espace de travail",
@@ -223,6 +225,10 @@
       "all": "Toutes les automatisations",
       "list": "Automatisations",
       "templates": "À partir d’un modèle"
+    },
+    "pulls": {
+      "views": "Vues",
+      "repos": "Dépôts"
     }
   },
   "account": {

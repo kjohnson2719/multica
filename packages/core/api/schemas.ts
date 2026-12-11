@@ -130,6 +130,10 @@ import type {
   WorkspaceMcpServer,
   AccountDeletionBlocker,
   AccountDeletionPreflight,
+  PullsListResponse,
+  PullsInsights,
+  PullsSavedView,
+  LinkPullIssueResponse,
 } from "../types";
 import type { CreateFeedbackResponse } from "../feedback/types";
 
@@ -5551,4 +5555,138 @@ export const ListMcpCallLogsResponseSchema = z.object({
   has_more: z.boolean().catch(false).default(false),
   next_cursor: z.string().optional(),
   can_view_workspace: z.boolean().optional().catch(false).default(false),
+}).loose();
+
+// PR hub. Enum-like strings stay z.string() so a newer server's values pass
+// through; nullable GitHub fields default to null; a malformed row is dropped
+// rather than blanking the whole hub.
+const PullLinkedIssueSchema = z.object({
+  id: z.string(),
+  identifier: z.string().optional().default(""),
+  title: z.string().optional().default(""),
+  status: z.string().optional().default(""),
+}).loose();
+
+const PullReviewRequestSchema = z.object({
+  login: z.string().optional(),
+  team: z.string().optional(),
+}).loose();
+
+const PullReviewSchema = z.object({
+  login: z.string().optional().default(""),
+  state: z.string().optional().default(""),
+  submitted_at: z.string().optional().default(""),
+}).loose();
+
+const nullableString = z.string().nullable().optional().default(null);
+
+const PullItemSchema = z.object({
+  repo: z.string(),
+  number: z.number(),
+  title: z.string().optional().default(""),
+  url: z.string().optional().default(""),
+  state: z.string(),
+  draft: z.boolean().optional().default(false),
+  author: nullableString,
+  author_type: nullableString,
+  agent_name: nullableString,
+  head: nullableString,
+  head_sha: nullableString,
+  base: nullableString,
+  created_at: nullableString,
+  updated_at: nullableString,
+  review_decision: nullableString,
+  check_status: nullableString,
+  mergeable: nullableString,
+  additions: z.number().optional().default(0),
+  deletions: z.number().optional().default(0),
+  changed_files: z.number().optional().default(0),
+  review_requests: lenientArray(PullReviewRequestSchema),
+  reviews: lenientArray(PullReviewSchema),
+  linked_issues: lenientArray(PullLinkedIssueSchema),
+  repo_in_workspace: z.boolean().optional().default(false),
+}).loose();
+
+export const PullsListResponseSchema = z.object({
+  items: lenientArray(PullItemSchema),
+  viewer_login: nullableString,
+  synced_at: nullableString,
+  stale_repos: z.array(z.string()).optional().default([]).catch([]),
+  pending: z.boolean().optional().default(false),
+}).loose();
+
+export const EMPTY_PULLS_LIST_RESPONSE: PullsListResponse = {
+  items: [],
+  viewer_login: null,
+  synced_at: null,
+  stale_repos: [],
+  pending: false,
+};
+
+const nullableNumber = z.number().nullable().optional().default(null);
+
+const PullsInsightsWeekSchema = z.object({
+  week_start: z.string(),
+  opened: z.number().optional().default(0),
+  merged: z.number().optional().default(0),
+  median_first_review_hours: nullableNumber,
+}).loose();
+
+export const EMPTY_PULLS_INSIGHTS: PullsInsights = {
+  weeks: [],
+  headline: {
+    open: 0,
+    drafts: 0,
+    open_over_week: 0,
+    median_first_review_hours: null,
+    prev_median_first_review_hours: null,
+    merged_this_week: 0,
+    merged_last_week: 0,
+  },
+};
+
+export const PullsInsightsSchema = z.object({
+  weeks: lenientArray(PullsInsightsWeekSchema),
+  headline: z.object({
+    open: z.number().optional().default(0),
+    drafts: z.number().optional().default(0),
+    open_over_week: z.number().optional().default(0),
+    median_first_review_hours: nullableNumber,
+    prev_median_first_review_hours: nullableNumber,
+    merged_this_week: z.number().optional().default(0),
+    merged_last_week: z.number().optional().default(0),
+  }).loose().optional().default(() => ({ ...EMPTY_PULLS_INSIGHTS.headline })),
+}).loose();
+
+export const PullsHiddenReposSchema = z.object({
+  repos: z.array(z.string()).optional().default([]).catch([]),
+}).loose();
+
+export const PullsSavedViewSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  filters: z.record(z.string(), z.string()).optional().default({}).catch({}),
+  position: z.number().optional().default(0),
+  created_by: z.string().optional().default(""),
+}).loose();
+
+export const PullsViewsResponseSchema = z.object({
+  views: lenientArray(PullsSavedViewSchema),
+}).loose();
+
+export const EMPTY_PULLS_VIEWS: PullsSavedView[] = [];
+
+export const LinkPullIssueResponseSchema = z.object({
+  issue_id: z.string(),
+  pull_request_id: z.string(),
+}).loose();
+
+export const EMPTY_LINK_PULL_ISSUE_RESPONSE: LinkPullIssueResponse = {
+  issue_id: "",
+  pull_request_id: "",
+};
+
+export const HandOffPullResponseSchema = z.object({
+  issue: IssueSchema,
+  assigned_task_id: z.string().nullable().optional().default(null),
 }).loose();

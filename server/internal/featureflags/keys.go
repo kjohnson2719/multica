@@ -69,6 +69,9 @@ const (
 	// gate the Docs space on this config decision and default to false, show
 	// it too.
 	docsCompat = "docs_v1"
+	// PRHub gates the pull request hub: its routes, its GitHub sync and the
+	// frontend entry point. Deployment-wide, off by default.
+	PRHub = "pr_hub"
 )
 
 var frontendPublicFlags = []string{
@@ -76,6 +79,7 @@ var frontendPublicFlags = []string{
 	ComposioMCPApps,
 	PluginsV1,
 	AgentPoolsV1,
+	PRHub,
 }
 
 func BillingWorkspaceSubscriptionsEnabled(ctx context.Context, flags *featureflag.Service) bool {
@@ -92,6 +96,10 @@ func PluginsV1Enabled(ctx context.Context, flags *featureflag.Service) bool {
 
 func AgentPoolsV1Enabled(ctx context.Context, flags *featureflag.Service) bool {
 	return flags.IsEnabled(ctx, AgentPoolsV1, false)
+}
+
+func PRHubEnabled(ctx context.Context, flags *featureflag.Service) bool {
+	return flags.IsEnabled(ctx, PRHub, false)
 }
 
 func LocalSearchIndexEnabled(ctx context.Context, flags *featureflag.Service) bool {

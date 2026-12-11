@@ -728,6 +728,23 @@ func (q *Queries) DeleteWorkspaceMCPOAuthData(ctx context.Context, workspaceID p
 	return err
 }
 
+const deleteWorkspacePRHubRows = `-- name: DeleteWorkspacePRHubRows :exec
+WITH deleted_pr_hub_pull_requests AS (
+    DELETE FROM pr_hub_pull_request
+    WHERE pr_hub_pull_request.workspace_id = $1
+),
+deleted_pr_hub_hidden_repos AS (
+    DELETE FROM pr_hub_hidden_repo
+    WHERE pr_hub_hidden_repo.workspace_id = $1
+)
+DELETE FROM pr_hub_saved_view WHERE pr_hub_saved_view.workspace_id = $1
+`
+
+func (q *Queries) DeleteWorkspacePRHubRows(ctx context.Context, workspaceID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteWorkspacePRHubRows, workspaceID)
+	return err
+}
+
 const deleteWorkspacePersonalAccessTokens = `-- name: DeleteWorkspacePersonalAccessTokens :many
 DELETE FROM personal_access_token
 WHERE workspace_id = $1

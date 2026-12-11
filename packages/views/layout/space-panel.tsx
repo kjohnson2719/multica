@@ -16,6 +16,7 @@ import { GuestWorkPanel } from "./panels/guest-work-panel";
 import { ChatPeek } from "./panels/list-space-peeks";
 import { LIST_COLUMN_WIDTH_CLASS, NAV_COLUMN_MOTION_CLASS, NAV_PEEK_CLASS } from "./rail-styles";
 import { TeamPanel } from "./panels/team-panel";
+import { PullsPanel } from "./panels/pulls-panel";
 import { KeptRowsRelease, WorkPanel } from "./panels/work-panel";
 
 /** A guest (MUL-9420) sees its own Work panel: only what is shared with it. */
@@ -29,6 +30,7 @@ const PANELS: Partial<Record<AppSpaceId, () => React.ReactNode>> = {
   docs: DocTree,
   team: TeamPanel,
   autopilots: AutopilotsPanel,
+  pulls: PullsPanel,
 };
 
 // Chat keeps its list in its page, so from another space it previews through

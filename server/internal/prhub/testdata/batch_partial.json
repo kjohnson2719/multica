@@ -1,0 +1,30 @@
+{
+  "data": {
+    "r0": {
+      "open": {
+        "pageInfo": {"hasNextPage": false},
+        "nodes": [
+          {
+            "id": "PR_node_1", "number": 1, "url": "https://github.com/acme/api/pull/1",
+            "title": "First", "state": "OPEN", "isDraft": false,
+            "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-02T10:00:00Z",
+            "additions": 1, "deletions": 0, "changedFiles": 1,
+            "author": {"__typename": "User", "login": "octocat"},
+            "headRefName": "a", "headRefOid": "aaa", "baseRefName": "main",
+            "reviewDecision": "REVIEW_REQUIRED",
+            "reviewRequests": {"nodes": []},
+            "latestOpinionatedReviews": {"nodes": []},
+            "reviews": {"nodes": []},
+            "statusCheckRollup": {"state": "SUCCESS"},
+            "mergeable": "MERGEABLE"
+          }
+        ]
+      },
+      "recent": {"nodes": []}
+    },
+    "r1": null
+  },
+  "errors": [
+    {"type": "NOT_FOUND", "path": ["r1"], "message": "Could not resolve to a Repository with the name 'acme/web'."}
+  ]
+}

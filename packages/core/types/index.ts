@@ -492,3 +492,20 @@ export type { WorkspaceWakeup, WorkspaceWakeupPage, WorkspaceWakeupFilters, Wake
 export type { WeixinInstallation, ListWeixinInstallationsResponse, WeixinLogin } from "./weixin";
 
 export * from "./doc";
+export type {
+  PullLinkedIssue,
+  PullReviewRequest,
+  PullReview,
+  PullItem,
+  PullsListResponse,
+  PullsInsightsWeek,
+  PullsInsightsHeadline,
+  PullsInsights,
+  PullsViewFilters,
+  PullsSavedView,
+  CreatePullsViewInput,
+  UpdatePullsViewInput,
+  PullsHandoffKind,
+  LinkPullIssueResponse,
+  HandOffPullResponse,
+} from "./pulls";

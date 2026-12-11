@@ -1329,13 +1329,18 @@ func (h *Handler) HandleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	case "installation":
 		h.handleInstallationEvent(ctx, body)
+		h.notifyPRHub(ctx, event, body)
 	case "pull_request":
 		h.handlePullRequestEvent(ctx, body)
+		h.notifyPRHub(ctx, event, body)
+	case "pull_request_review":
+		h.notifyPRHub(ctx, event, body)
 	case "check_suite", "check_run", "status", "workflow_run":
 		// CI events are pure triggers under Plan C (MUL-5265): their payload is
 		// never read for display. Each just asks the API pipeline to re-fetch
 		// the authoritative snapshot for the PR(s) it concerns.
 		h.triggerPRRefreshFromCIEvent(ctx, body)
+		h.notifyPRHub(ctx, event, body)
 	default:
 		// Acknowledge every event so GitHub doesn't mark the endpoint failing,
 		// but ignore types we don't model.

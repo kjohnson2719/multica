@@ -2414,6 +2414,23 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			// Assignee frequency
 			r.Get("/api/assignee-frequency", h.GetAssigneeFrequency)
 
+			// PR hub (flagged; 404 while pr_hub is off). Guests are blocked
+			// by the workspace middleware as these paths are not allowlisted.
+			r.With(h.RequirePRHub).Route("/api/pull-requests", func(r chi.Router) {
+				r.Get("/", h.ListPullRequests)
+				r.Get("/insights", h.GetPullRequestInsights)
+				r.Post("/refresh", h.RefreshPullRequests)
+				r.Get("/hidden-repos", h.ListPRHubHiddenRepos)
+				r.With(handler.RequireHumanActor).Put("/hidden-repos", h.ReplacePRHubHiddenRepos)
+				r.Get("/views", h.ListPRHubSavedViews)
+				r.With(handler.RequireHumanActor).Post("/views", h.CreatePRHubSavedView)
+				r.With(handler.RequireHumanActor).Patch("/views/{viewId}", h.UpdatePRHubSavedView)
+				r.With(handler.RequireHumanActor).Delete("/views/{viewId}", h.DeletePRHubSavedView)
+				r.With(handler.RequireHumanActor).Post("/{owner}/{repo}/{number}/issues", h.LinkPullRequestIssue)
+				r.With(handler.RequireHumanActor).Post("/{owner}/{repo}/{number}/issue", h.CreateIssueFromPullRequest)
+				r.With(handler.RequireHumanActor).Post("/{owner}/{repo}/{number}/handoff", h.HandOffPullRequest)
+			})
+
 			// External Multica MCP call logs (member's own invocations in this workspace, MUL-10961).
 			r.With(handler.RequireHumanActor).Get("/api/mcp/logs", h.ListMCPCallLogs)
 
