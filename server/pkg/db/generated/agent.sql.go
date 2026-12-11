@@ -2271,7 +2271,8 @@ INSERT INTO agent (
     instructions, custom_env, custom_args, mcp_config, model, thinking_level,
     service_tier, conversation_starters,
     composio_toolkit_allowlist, permission_mode,
-    custom_env_sealed, custom_args_sealed, mcp_config_sealed
+    custom_env_sealed, custom_args_sealed, mcp_config_sealed,
+    placement_mode, pool_provider, pool_runtime_profile_id
 ) VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9, $10,
@@ -2279,7 +2280,11 @@ INSERT INTO agent (
     $17, COALESCE($18::jsonb, '[]'::jsonb),
     $19::text[],
     COALESCE($20, 'private'),
-    $21::bytea, $22::bytea, $23::bytea
+    $21::bytea, $22::bytea, $23::bytea,
+    -- A pooled agent has no runtime_id; its tool is pool_provider or
+    -- pool_runtime_profile_id (exactly one).
+    COALESCE($24::text, 'bound'),
+    $25::text, $26::uuid
 )
 RETURNING id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility, placement_mode, pool_provider, pool_runtime_profile_id
 `
@@ -2308,6 +2313,9 @@ type CreateAgentParams struct {
 	CustomEnvSealed          []byte      `json:"custom_env_sealed"`
 	CustomArgsSealed         []byte      `json:"custom_args_sealed"`
 	McpConfigSealed          []byte      `json:"mcp_config_sealed"`
+	PlacementMode            pgtype.Text `json:"placement_mode"`
+	PoolProvider             pgtype.Text `json:"pool_provider"`
+	PoolRuntimeProfileID     pgtype.UUID `json:"pool_runtime_profile_id"`
 }
 
 func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent, error) {
@@ -2335,6 +2343,9 @@ func (q *Queries) CreateAgent(ctx context.Context, arg CreateAgentParams) (Agent
 		arg.CustomEnvSealed,
 		arg.CustomArgsSealed,
 		arg.McpConfigSealed,
+		arg.PlacementMode,
+		arg.PoolProvider,
+		arg.PoolRuntimeProfileID,
 	)
 	var i Agent
 	err := row.Scan(
@@ -5851,6 +5862,35 @@ func (q *Queries) ListActiveTasksByIssueFamily(ctx context.Context, arg ListActi
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAgentQueuedTaskRuntimeIDs = `-- name: ListAgentQueuedTaskRuntimeIDs :many
+SELECT DISTINCT runtime_id::uuid AS runtime_id
+FROM agent_task_queue
+WHERE agent_id = $1
+  AND status = 'queued'
+  AND runtime_id IS NOT NULL
+`
+
+// The runtimes an agent's queued tasks are stamped on.
+func (q *Queries) ListAgentQueuedTaskRuntimeIDs(ctx context.Context, agentID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listAgentQueuedTaskRuntimeIDs, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []pgtype.UUID{}
+	for rows.Next() {
+		var runtime_id pgtype.UUID
+		if err := rows.Scan(&runtime_id); err != nil {
+			return nil, err
+		}
+		items = append(items, runtime_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -9930,6 +9970,79 @@ RETURNING id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visi
 
 func (q *Queries) RestoreAgent(ctx context.Context, id pgtype.UUID) (Agent, error) {
 	row := q.db.QueryRow(ctx, restoreAgent, id)
+	var i Agent
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.AvatarUrl,
+		&i.RuntimeMode,
+		&i.RuntimeConfig,
+		&i.Visibility,
+		&i.Status,
+		&i.MaxConcurrentTasks,
+		&i.OwnerID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Description,
+		&i.RuntimeID,
+		&i.Instructions,
+		&i.ArchivedAt,
+		&i.ArchivedBy,
+		&i.CustomEnv,
+		&i.CustomArgs,
+		&i.McpConfig,
+		&i.Model,
+		&i.ThinkingLevel,
+		&i.ComposioToolkitAllowlist,
+		&i.PermissionMode,
+		&i.Kind,
+		&i.SystemKey,
+		&i.DisabledRuntimeSkills,
+		&i.ServiceTier,
+		&i.ConversationStarters,
+		&i.CustomEnvSealed,
+		&i.CustomArgsSealed,
+		&i.McpConfigSealed,
+		&i.ToolDetailsVisibility,
+		&i.PlacementMode,
+		&i.PoolProvider,
+		&i.PoolRuntimeProfileID,
+	)
+	return i, err
+}
+
+const setAgentPlacement = `-- name: SetAgentPlacement :one
+UPDATE agent SET
+    placement_mode = $1::text,
+    pool_provider = $2::text,
+    pool_runtime_profile_id = $3::uuid,
+    runtime_id = $4::uuid,
+    updated_at = now()
+WHERE id = $5
+RETURNING id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility, placement_mode, pool_provider, pool_runtime_profile_id
+`
+
+type SetAgentPlacementParams struct {
+	PlacementMode        string      `json:"placement_mode"`
+	PoolProvider         pgtype.Text `json:"pool_provider"`
+	PoolRuntimeProfileID pgtype.UUID `json:"pool_runtime_profile_id"`
+	RuntimeID            pgtype.UUID `json:"runtime_id"`
+	ID                   pgtype.UUID `json:"id"`
+}
+
+// Writes an agent's placement as one unit: mode, pool tool, and binding. A
+// pooled agent stores runtime_id NULL (task inserts COALESCE the agent's
+// runtime_id first, so a stale binding would bypass placement); a bound agent
+// stores no pool tool. Callers hold the agent row FOR UPDATE.
+func (q *Queries) SetAgentPlacement(ctx context.Context, arg SetAgentPlacementParams) (Agent, error) {
+	row := q.db.QueryRow(ctx, setAgentPlacement,
+		arg.PlacementMode,
+		arg.PoolProvider,
+		arg.PoolRuntimeProfileID,
+		arg.RuntimeID,
+		arg.ID,
+	)
 	var i Agent
 	err := row.Scan(
 		&i.ID,

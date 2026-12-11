@@ -68,7 +68,8 @@ INSERT INTO agent (
     instructions, custom_env, custom_args, mcp_config, model, thinking_level,
     service_tier, conversation_starters,
     composio_toolkit_allowlist, permission_mode,
-    custom_env_sealed, custom_args_sealed, mcp_config_sealed
+    custom_env_sealed, custom_args_sealed, mcp_config_sealed,
+    placement_mode, pool_provider, pool_runtime_profile_id
 ) VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9, $10,
@@ -76,7 +77,11 @@ INSERT INTO agent (
     $17, COALESCE(sqlc.narg('conversation_starters')::jsonb, '[]'::jsonb),
     sqlc.narg('composio_toolkit_allowlist')::text[],
     COALESCE(sqlc.narg('permission_mode'), 'private'),
-    sqlc.narg('custom_env_sealed')::bytea, sqlc.narg('custom_args_sealed')::bytea, sqlc.narg('mcp_config_sealed')::bytea
+    sqlc.narg('custom_env_sealed')::bytea, sqlc.narg('custom_args_sealed')::bytea, sqlc.narg('mcp_config_sealed')::bytea,
+    -- A pooled agent has no runtime_id; its tool is pool_provider or
+    -- pool_runtime_profile_id (exactly one).
+    COALESCE(sqlc.narg('placement_mode')::text, 'bound'),
+    sqlc.narg('pool_provider')::text, sqlc.narg('pool_runtime_profile_id')::uuid
 )
 RETURNING *;
 
@@ -168,6 +173,28 @@ UPDATE agent SET
     updated_at = now()
 WHERE id = $1
 RETURNING *;
+
+-- name: SetAgentPlacement :one
+-- Writes an agent's placement as one unit: mode, pool tool, and binding. A
+-- pooled agent stores runtime_id NULL (task inserts COALESCE the agent's
+-- runtime_id first, so a stale binding would bypass placement); a bound agent
+-- stores no pool tool. Callers hold the agent row FOR UPDATE.
+UPDATE agent SET
+    placement_mode = sqlc.arg(placement_mode)::text,
+    pool_provider = sqlc.narg(pool_provider)::text,
+    pool_runtime_profile_id = sqlc.narg(pool_runtime_profile_id)::uuid,
+    runtime_id = sqlc.narg(runtime_id)::uuid,
+    updated_at = now()
+WHERE id = sqlc.arg(id)
+RETURNING *;
+
+-- name: ListAgentQueuedTaskRuntimeIDs :many
+-- The runtimes an agent's queued tasks are stamped on.
+SELECT DISTINCT runtime_id::uuid AS runtime_id
+FROM agent_task_queue
+WHERE agent_id = $1
+  AND status = 'queued'
+  AND runtime_id IS NOT NULL;
 
 -- name: GetAgentToolDetailsReaders :one
 -- Who may read the inputs and outputs of the agent's tool calls. Readers is

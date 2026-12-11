@@ -347,6 +347,8 @@ const (
 	PoolMoveReasonLeftPool = "runtime_left_pool"
 	// PoolMoveReasonRuntimeDeleted: the runtime is being deleted.
 	PoolMoveReasonRuntimeDeleted = "runtime_deleted"
+	// PoolMoveReasonToolChanged: the pooled agent's tool changed.
+	PoolMoveReasonToolChanged = "agent_tool_changed"
 )
 
 // RelocatePooledQueuedTasks moves every queued pooled task on runtimeIDs to

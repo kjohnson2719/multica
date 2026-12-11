@@ -38,6 +38,52 @@ func (q *Queries) CountAgentActiveTasksOnMachine(ctx context.Context, arg CountA
 	return count, err
 }
 
+const countPoolMachinesOnlineForAgents = `-- name: CountPoolMachinesOnlineForAgents :many
+SELECT a.id AS agent_id, count(DISTINCT r.daemon_id)::int AS machines_online
+FROM agent a
+JOIN agent_runtime r ON r.workspace_id = a.workspace_id
+WHERE a.id = ANY($1::uuid[])
+  AND a.placement_mode = 'pooled'
+  AND r.status = 'online'
+  AND r.pool_role <> 'none'
+  AND pool_runtime_eligible(a.id, r.id, $2::uuid)
+GROUP BY a.id
+`
+
+type CountPoolMachinesOnlineForAgentsParams struct {
+	AgentIds []pgtype.UUID `json:"agent_ids"`
+	ViewerID pgtype.UUID   `json:"viewer_id"`
+}
+
+type CountPoolMachinesOnlineForAgentsRow struct {
+	AgentID        pgtype.UUID `json:"agent_id"`
+	MachinesOnline int32       `json:"machines_online"`
+}
+
+// Per pooled agent, the distinct machines (daemon_id) with an online runtime
+// that may run the agent's runs for viewer_id as pool originator: team
+// machines plus the viewer's own personal machines. A NULL viewer counts team
+// machines only.
+func (q *Queries) CountPoolMachinesOnlineForAgents(ctx context.Context, arg CountPoolMachinesOnlineForAgentsParams) ([]CountPoolMachinesOnlineForAgentsRow, error) {
+	rows, err := q.db.Query(ctx, countPoolMachinesOnlineForAgents, arg.AgentIds, arg.ViewerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountPoolMachinesOnlineForAgentsRow{}
+	for rows.Next() {
+		var i CountPoolMachinesOnlineForAgentsRow
+		if err := rows.Scan(&i.AgentID, &i.MachinesOnline); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getAgentHomeRuntime = `-- name: GetAgentHomeRuntime :one
 SELECT x.runtime_id::uuid AS runtime_id
 FROM (

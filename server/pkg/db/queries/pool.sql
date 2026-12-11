@@ -310,3 +310,18 @@ SET daemon_max_concurrent_tasks = sqlc.arg(value)::int
 WHERE workspace_id = sqlc.arg(workspace_id)::uuid
   AND daemon_id = sqlc.arg(daemon_id)::text
   AND daemon_max_concurrent_tasks IS DISTINCT FROM sqlc.arg(value)::int;
+
+-- name: CountPoolMachinesOnlineForAgents :many
+-- Per pooled agent, the distinct machines (daemon_id) with an online runtime
+-- that may run the agent's runs for viewer_id as pool originator: team
+-- machines plus the viewer's own personal machines. A NULL viewer counts team
+-- machines only.
+SELECT a.id AS agent_id, count(DISTINCT r.daemon_id)::int AS machines_online
+FROM agent a
+JOIN agent_runtime r ON r.workspace_id = a.workspace_id
+WHERE a.id = ANY(sqlc.arg(agent_ids)::uuid[])
+  AND a.placement_mode = 'pooled'
+  AND r.status = 'online'
+  AND r.pool_role <> 'none'
+  AND pool_runtime_eligible(a.id, r.id, sqlc.narg(viewer_id)::uuid)
+GROUP BY a.id;

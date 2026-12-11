@@ -8824,6 +8824,8 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		AgentInstructions:                instructions,
 		AgentSkills:                      convertSkillsForEnv(skills),
 		DisabledRuntimeSkills:            convertDisabledRuntimeSkillsForEnv(task.Agent, task.RuntimeID, provider),
+		IgnoreRuntimeLocalSkills:         task.Agent != nil && task.Agent.IgnoreRuntimeLocalSkills,
+		RuntimeLocalSkills:               runtimeLocalSkillsForEnv(task.Agent, provider, taskLog),
 		Repos:                            convertReposForEnv(task.Repos),
 		ProjectID:                        task.ProjectID,
 		ProjectTitle:                     task.ProjectTitle,
@@ -11937,6 +11939,31 @@ func convertSkillsForEnv(skills []SkillData) []execenv.SkillContextForEnv {
 				Content: f.Content,
 			})
 		}
+	}
+	return result
+}
+
+// runtimeLocalSkillsForEnv is this machine's runtime-local skill inventory for
+// provider, discovered the same way the runtime skills list is. It is loaded
+// only for a task that ignores runtime-local skills (a pooled agent), and
+// execenv disables every entry through the per-skill denylist policy. A
+// discovery error is logged and whatever was found is still disabled.
+func runtimeLocalSkillsForEnv(agentData *AgentData, provider string, logger *slog.Logger) []execenv.RuntimeSkillRefForEnv {
+	if agentData == nil || !agentData.IgnoreRuntimeLocalSkills {
+		return nil
+	}
+	skills, _, err := listRuntimeLocalSkills(provider)
+	if err != nil && logger != nil {
+		logger.Warn("runtime-local skills: discovery failed; some may stay visible to this pooled task", "provider", provider, "error", err)
+	}
+	result := make([]execenv.RuntimeSkillRefForEnv, 0, len(skills))
+	for _, skill := range skills {
+		result = append(result, execenv.RuntimeSkillRefForEnv{
+			Root:   skill.Root,
+			Key:    skill.Key,
+			Name:   skill.Name,
+			Plugin: skill.Plugin,
+		})
 	}
 	return result
 }

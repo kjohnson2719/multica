@@ -164,14 +164,21 @@ type TaskContextForEnv struct {
 	AgentInstructions             string // agent identity/persona instructions, injected into CLAUDE.md
 	AgentSkills                   []SkillContextForEnv
 	DisabledRuntimeSkills         []RuntimeSkillRefForEnv
-	Repos                         []RepoContextForEnv     // workspace repos available for checkout
-	ProjectID                     string                  // active project for this task, when present
-	ProjectTitle                  string                  // human-readable project title
-	ProjectDescription            string                  // durable project-level context, rendered into the brief's Project Context section
-	ProjectArchived               bool                    // project is archived; rendered as a note in the Project Context section
-	ProjectResources              []ProjectResourceForEnv // resources attached to the project
-	ChatSessionID                 string                  // non-empty for chat tasks
-	DocID                         string                  // non-empty for doc discussion tasks (MUL-9933)
+	// IgnoreRuntimeLocalSkills hides every skill installed locally on the
+	// machine (a pooled agent uses only its assigned skills, so it behaves the
+	// same wherever it lands). RuntimeLocalSkills is the machine's discovered
+	// inventory for this provider; each entry is disabled through the same
+	// policy as DisabledRuntimeSkills.
+	IgnoreRuntimeLocalSkills bool
+	RuntimeLocalSkills       []RuntimeSkillRefForEnv
+	Repos                    []RepoContextForEnv     // workspace repos available for checkout
+	ProjectID                string                  // active project for this task, when present
+	ProjectTitle             string                  // human-readable project title
+	ProjectDescription       string                  // durable project-level context, rendered into the brief's Project Context section
+	ProjectArchived          bool                    // project is archived; rendered as a note in the Project Context section
+	ProjectResources         []ProjectResourceForEnv // resources attached to the project
+	ChatSessionID            string                  // non-empty for chat tasks
+	DocID                    string                  // non-empty for doc discussion tasks (MUL-9933)
 	// ChatChannelType is the IM platform behind a chat session ("slack",
 	// "feishu", "wecom"); empty for a web/mobile chat. It names the surface in
 	// the brief's copy; what that surface can DELIVER is the separate field
@@ -684,7 +691,7 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 		if err := prepareCodexHomeWithOpts(codexHome, CodexHomeOptions{CodexVersion: params.CodexVersion, IsLocalDirectory: params.LocalWorkDir != "" || params.LocalWorktree != nil, SessionStoreKey: codexSessionStoreKey(params.Profile, params.Task), CodexCustomArgs: params.CodexCustomArgs}, logger); err != nil {
 			return nil, fmt.Errorf("execenv: prepare codex-home: %w", err)
 		}
-		if env.PreparedSkillNames, err = hydrateCodexSkillsTracked(codexHome, params.Task.AgentSkills, params.Task.DisabledRuntimeSkills, logger, env.SkillDirectories); err != nil {
+		if env.PreparedSkillNames, err = hydrateCodexSkillsTracked(codexHome, params.Task.AgentSkills, runtimeSkillDenylist(params.Task), !params.Task.IgnoreRuntimeLocalSkills, logger, env.SkillDirectories); err != nil {
 			return nil, fmt.Errorf("execenv: hydrate codex skills: %w", err)
 		}
 		env.CodexHome = codexHome
@@ -692,7 +699,7 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 
 	if params.Provider == "claude" {
 		preparedTask := ApplyPreparedSkillNames(params.Task, env.PreparedSkillNames)
-		settingsPath, err := prepareClaudeSkillSettings(envRoot, params.Task.DisabledRuntimeSkills, preparedTask.AgentSkills)
+		settingsPath, err := prepareClaudeSkillSettings(envRoot, runtimeSkillDenylist(params.Task), preparedTask.AgentSkills)
 		if err != nil {
 			return nil, fmt.Errorf("execenv: prepare claude skill settings: %w", err)
 		}
@@ -997,7 +1004,7 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 			return nil
 		}
 		env.CodexHome = codexHome
-		preparedSkillNames, err := hydrateCodexSkillsTracked(codexHome, params.Task.AgentSkills, params.Task.DisabledRuntimeSkills, logger, env.SkillDirectories)
+		preparedSkillNames, err := hydrateCodexSkillsTracked(codexHome, params.Task.AgentSkills, runtimeSkillDenylist(params.Task), !params.Task.IgnoreRuntimeLocalSkills, logger, env.SkillDirectories)
 		if err != nil && preparedSkillNames == nil {
 			logger.Warn("execenv: refresh codex skills failed before materialization completed; forcing fresh prepare", "error", err)
 			if cleanupErr := os.RemoveAll(filepath.Join(codexHome, "skills")); cleanupErr != nil {
@@ -1014,7 +1021,7 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 
 	if params.Provider == "claude" && env.RootDir != "" {
 		preparedTask := ApplyPreparedSkillNames(params.Task, env.PreparedSkillNames)
-		settingsPath, err := prepareClaudeSkillSettings(env.RootDir, params.Task.DisabledRuntimeSkills, preparedTask.AgentSkills)
+		settingsPath, err := prepareClaudeSkillSettings(env.RootDir, runtimeSkillDenylist(params.Task), preparedTask.AgentSkills)
 		if err != nil {
 			logger.Warn("execenv: refresh claude skill settings failed", "error", err)
 		} else {
@@ -1142,18 +1149,22 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 // user-level skills natively (see context.go for the workdir-local paths
 // they use for workspace skills).
 func hydrateCodexSkills(codexHome string, workspaceSkills []SkillContextForEnv, disabledRuntimeSkills []RuntimeSkillRefForEnv, logger *slog.Logger) ([]string, error) {
-	return hydrateCodexSkillsTracked(codexHome, workspaceSkills, disabledRuntimeSkills, logger, nil)
+	return hydrateCodexSkillsTracked(codexHome, workspaceSkills, disabledRuntimeSkills, true, logger, nil)
 }
 
 // hydrateCodexSkillsTracked additionally records, when installed is non-nil,
-// each successful skill write's absolute directory by skill ID.
-func hydrateCodexSkillsTracked(codexHome string, workspaceSkills []SkillContextForEnv, disabledRuntimeSkills []RuntimeSkillRefForEnv, logger *slog.Logger, installed map[string]string) ([]string, error) {
+// each successful skill write's absolute directory by skill ID. With
+// seedUserSkills false (a task that ignores runtime-local skills) the user's
+// own Codex skills are not copied into the task CODEX_HOME at all.
+func hydrateCodexSkillsTracked(codexHome string, workspaceSkills []SkillContextForEnv, disabledRuntimeSkills []RuntimeSkillRefForEnv, seedUserSkills bool, logger *slog.Logger, installed map[string]string) ([]string, error) {
 	skillsDir := filepath.Join(codexHome, "skills")
 	if err := os.RemoveAll(skillsDir); err != nil {
 		return nil, fmt.Errorf("clear codex skills dir: %w", err)
 	}
-	if err := seedUserCodexSkills(codexHome, workspaceSkills, logger); err != nil {
-		logger.Warn("execenv: seed user codex skills failed", "error", err)
+	if seedUserSkills {
+		if err := seedUserCodexSkills(codexHome, workspaceSkills, logger); err != nil {
+			logger.Warn("execenv: seed user codex skills failed", "error", err)
+		}
 	}
 	preparedSkillNames := resolveSkillSlugs(workspaceSkills)
 	if len(workspaceSkills) > 0 {

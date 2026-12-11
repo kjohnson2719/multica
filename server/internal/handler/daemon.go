@@ -3510,6 +3510,12 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		RuntimeConfig:         runtimeConfig,
 		DisabledRuntimeSkills: disabledRuntimeSkillsFor(agent.DisabledRuntimeSkills, runtimeID, runtime.Provider),
 	}
+	// A pooled agent uses only the skills attached to it in Multica: every
+	// machine-local skill is hidden, so no per-skill denylist is needed.
+	if agent.PlacementMode == agentPlacementPooled {
+		resp.Agent.IgnoreRuntimeLocalSkills = true
+		resp.Agent.DisabledRuntimeSkills = nil
+	}
 	// Snapshot the agent's persistent OpenClaw model override for this claim.
 	// It applies to every claim until changed or cleared; later edits do not
 	// affect payloads already delivered to the daemon.

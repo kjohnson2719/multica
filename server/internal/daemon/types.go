@@ -289,6 +289,10 @@ type AgentData struct {
 	ThinkingLevel         string                     `json:"thinking_level,omitempty"`
 	ServiceTier           string                     `json:"service_tier,omitempty"`
 	DisabledRuntimeSkills []DisabledRuntimeSkillData `json:"disabled_runtime_skills,omitempty"`
+	// IgnoreRuntimeLocalSkills hides every skill installed locally on this
+	// machine from the task (set for pooled agents, which use only the skills
+	// attached to them). Mirror field: handler.TaskAgentData, same JSON name.
+	IgnoreRuntimeLocalSkills bool `json:"ignore_runtime_local_skills,omitempty"`
 	// RuntimeConfig is the per-provider runtime_config JSON as stored on
 	// the agent record, forwarded verbatim by the claim endpoint. The
 	// daemon decodes provider-specific fields (e.g. openclaw mode +
