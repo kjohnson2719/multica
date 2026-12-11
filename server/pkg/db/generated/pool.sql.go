@@ -11,6 +11,71 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getAgentHomeRuntime = `-- name: GetAgentHomeRuntime :one
+SELECT x.runtime_id::uuid AS runtime_id
+FROM (
+    SELECT t.runtime_id, t.first_dispatched_at AS ts
+    FROM agent_task_queue t
+    WHERE t.agent_id = $1::uuid
+      AND t.first_dispatched_at IS NOT NULL
+      AND t.runtime_id IS NOT NULL
+      AND (
+          ($2::uuid IS NOT NULL AND t.issue_id = $2::uuid)
+          OR ($3::uuid IS NOT NULL AND t.chat_session_id = $3::uuid)
+          OR ($4::uuid IS NOT NULL AND t.doc_id = $4::uuid)
+      )
+    UNION ALL
+    SELECT cs.runtime_id, '-infinity'::timestamptz AS ts
+    FROM chat_session cs
+    WHERE $3::uuid IS NOT NULL
+      AND cs.id = $3::uuid
+      AND cs.runtime_id IS NOT NULL
+) x
+ORDER BY x.ts DESC
+LIMIT 1
+`
+
+type GetAgentHomeRuntimeParams struct {
+	AgentID       pgtype.UUID `json:"agent_id"`
+	IssueID       pgtype.UUID `json:"issue_id"`
+	ChatSessionID pgtype.UUID `json:"chat_session_id"`
+	DocID         pgtype.UUID `json:"doc_id"`
+}
+
+// The runtime this agent last ran in the given scope (issue, chat session or
+// doc). For chat, falls back to chat_session.runtime_id when no task has been
+// dispatched yet.
+func (q *Queries) GetAgentHomeRuntime(ctx context.Context, arg GetAgentHomeRuntimeParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getAgentHomeRuntime,
+		arg.AgentID,
+		arg.IssueID,
+		arg.ChatSessionID,
+		arg.DocID,
+	)
+	var runtime_id pgtype.UUID
+	err := row.Scan(&runtime_id)
+	return runtime_id, err
+}
+
+const getIssueLatestDaemonID = `-- name: GetIssueLatestDaemonID :one
+SELECT r.daemon_id::text AS daemon_id
+FROM agent_task_queue t
+JOIN agent_runtime r ON r.id = t.runtime_id
+WHERE t.issue_id = $1
+  AND t.first_dispatched_at IS NOT NULL
+  AND r.daemon_id IS NOT NULL
+ORDER BY t.first_dispatched_at DESC
+LIMIT 1
+`
+
+// The machine that most recently ran any task on this issue.
+func (q *Queries) GetIssueLatestDaemonID(ctx context.Context, issueID pgtype.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getIssueLatestDaemonID, issueID)
+	var daemon_id string
+	err := row.Scan(&daemon_id)
+	return daemon_id, err
+}
+
 const isPoolRuntimeEligible = `-- name: IsPoolRuntimeEligible :one
 SELECT pool_runtime_eligible(
     $1::uuid,
@@ -30,4 +95,126 @@ func (q *Queries) IsPoolRuntimeEligible(ctx context.Context, arg IsPoolRuntimeEl
 	var eligible bool
 	err := row.Scan(&eligible)
 	return eligible, err
+}
+
+const listIssueProjectLocalDirectoryDaemonIDs = `-- name: ListIssueProjectLocalDirectoryDaemonIDs :many
+SELECT DISTINCT (pr.resource_ref->>'daemon_id')::text AS daemon_id
+FROM issue i
+JOIN project_resource pr ON pr.project_id = i.project_id AND pr.workspace_id = i.workspace_id
+WHERE i.id = $1
+  AND pr.resource_type = 'local_directory'
+  AND COALESCE(pr.resource_ref->>'daemon_id', '') <> ''
+`
+
+// Daemons that hold a local_directory resource of the issue's project. Empty
+// when the issue has no project or the project has no local directory.
+func (q *Queries) ListIssueProjectLocalDirectoryDaemonIDs(ctx context.Context, id pgtype.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listIssueProjectLocalDirectoryDaemonIDs, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var daemon_id string
+		if err := rows.Scan(&daemon_id); err != nil {
+			return nil, err
+		}
+		items = append(items, daemon_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPoolCandidateRuntimes = `-- name: ListPoolCandidateRuntimes :many
+SELECT
+    r.id AS runtime_id,
+    r.owner_id,
+    r.daemon_id,
+    r.pool_role,
+    (r.status = 'online')::boolean AS online,
+    r.last_seen_at,
+    (
+        SELECT count(*) FROM agent_task_queue t
+        JOIN agent_runtime mr ON mr.id = t.runtime_id
+        WHERE mr.daemon_id = r.daemon_id
+          AND t.status IN ('dispatched', 'running', 'waiting_local_directory')
+    )::int AS machine_active,
+    (
+        SELECT count(*) FROM agent_task_queue t
+        JOIN agent_runtime mr ON mr.id = t.runtime_id
+        WHERE mr.daemon_id = r.daemon_id
+          AND t.status = 'queued'
+    )::int AS machine_queued,
+    COALESCE(r.daemon_max_concurrent_tasks, 20)::int AS machine_capacity
+FROM agent_runtime r
+WHERE pool_runtime_eligible($1::uuid, r.id, $2::uuid)
+ORDER BY r.id
+`
+
+type ListPoolCandidateRuntimesParams struct {
+	AgentID          pgtype.UUID `json:"agent_id"`
+	OriginatorUserID pgtype.UUID `json:"originator_user_id"`
+}
+
+type ListPoolCandidateRuntimesRow struct {
+	RuntimeID       pgtype.UUID        `json:"runtime_id"`
+	OwnerID         pgtype.UUID        `json:"owner_id"`
+	DaemonID        pgtype.Text        `json:"daemon_id"`
+	PoolRole        string             `json:"pool_role"`
+	Online          bool               `json:"online"`
+	LastSeenAt      pgtype.Timestamptz `json:"last_seen_at"`
+	MachineActive   int32              `json:"machine_active"`
+	MachineQueued   int32              `json:"machine_queued"`
+	MachineCapacity int32              `json:"machine_capacity"`
+}
+
+// Eligible runtimes for a pooled agent (eligibility lives in
+// pool_runtime_eligible) plus per-MACHINE load. Load is counted across every
+// runtime sharing the daemon_id, in every workspace, because one machine's
+// capacity is shared by all of them.
+func (q *Queries) ListPoolCandidateRuntimes(ctx context.Context, arg ListPoolCandidateRuntimesParams) ([]ListPoolCandidateRuntimesRow, error) {
+	rows, err := q.db.Query(ctx, listPoolCandidateRuntimes, arg.AgentID, arg.OriginatorUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPoolCandidateRuntimesRow{}
+	for rows.Next() {
+		var i ListPoolCandidateRuntimesRow
+		if err := rows.Scan(
+			&i.RuntimeID,
+			&i.OwnerID,
+			&i.DaemonID,
+			&i.PoolRole,
+			&i.Online,
+			&i.LastSeenAt,
+			&i.MachineActive,
+			&i.MachineQueued,
+			&i.MachineCapacity,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const setTaskPlacement = `-- name: SetTaskPlacement :exec
+UPDATE agent_task_queue SET placement = $1::jsonb WHERE id = $2
+`
+
+type SetTaskPlacementParams struct {
+	Placement []byte      `json:"placement"`
+	ID        pgtype.UUID `json:"id"`
+}
+
+func (q *Queries) SetTaskPlacement(ctx context.Context, arg SetTaskPlacementParams) error {
+	_, err := q.db.Exec(ctx, setTaskPlacement, arg.Placement, arg.ID)
+	return err
 }
