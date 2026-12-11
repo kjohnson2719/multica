@@ -112,6 +112,7 @@ export type WSEventType =
   | "pull_request:linked"
   | "pull_request:updated"
   | "pull_request:unlinked"
+  | "pr_hub:changed"
   | "environment:changed";
 
 export interface WSMessage<T = unknown> {
@@ -800,6 +801,7 @@ export interface WSEventPayloadMap {
   "pull_request:linked": unknown;
   "pull_request:updated": unknown;
   "pull_request:unlinked": unknown;
+  "pr_hub:changed": Record<string, never>;
   "environment:changed": { issue_id: string };
 }
 

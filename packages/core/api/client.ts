@@ -244,6 +244,14 @@ import type {
   IssueEnvironmentCommand,
   StartIssueEnvironmentRequest,
   IssuePullRequestSummariesResponse,
+  PullsListResponse,
+  PullsInsights,
+  PullsSavedView,
+  CreatePullsViewInput,
+  UpdatePullsViewInput,
+  PullsHandoffKind,
+  LinkPullIssueResponse,
+  HandOffPullResponse,
   ListGitHubInstallationsResponse,
   ListGitHubRepositoriesResponse,
   GitHubConnectResponse,
@@ -600,6 +608,17 @@ import {
   IssueEnvironmentCommandSchema,
   EMPTY_ISSUE_PULL_REQUEST_SUMMARIES_RESPONSE,
   IssuePullRequestSummariesResponseSchema,
+  PullsListResponseSchema,
+  EMPTY_PULLS_LIST_RESPONSE,
+  PullsInsightsSchema,
+  EMPTY_PULLS_INSIGHTS,
+  PullsHiddenReposSchema,
+  PullsSavedViewSchema,
+  PullsViewsResponseSchema,
+  EMPTY_PULLS_VIEWS,
+  LinkPullIssueResponseSchema,
+  HandOffPullResponseSchema,
+  EMPTY_LINK_PULL_ISSUE_RESPONSE,
   ResourceLabelsResponseSchema,
   EMPTY_LABEL,
   EMPTY_LIST_LABELS_RESPONSE,
@@ -6297,6 +6316,127 @@ export class ApiClient {
       EMPTY_ISSUE_PULL_REQUEST_SUMMARIES_RESPONSE,
       { endpoint: "GET /api/issues/pull-requests" },
     );
+  }
+
+  // PR hub. Paths take repo as "owner/name"; each segment is encoded.
+  private pullPath(repo: string, number: number): string {
+    const [owner = "", name = ""] = repo.split("/");
+    return `/api/pull-requests/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/${number}`;
+  }
+
+  async listPulls(): Promise<PullsListResponse> {
+    const raw = await this.fetch<unknown>("/api/pull-requests");
+    return parseWithFallback(raw, PullsListResponseSchema, EMPTY_PULLS_LIST_RESPONSE, {
+      endpoint: "GET /api/pull-requests",
+    });
+  }
+
+  async getPullsInsights(repo?: string): Promise<PullsInsights> {
+    const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+    const raw = await this.fetch<unknown>(`/api/pull-requests/insights${qs}`);
+    return parseWithFallback(raw, PullsInsightsSchema, EMPTY_PULLS_INSIGHTS, {
+      endpoint: "GET /api/pull-requests/insights",
+    });
+  }
+
+  /** Queue a sync; the server answers 202 and the list refreshes via realtime. */
+  async refreshPulls(): Promise<void> {
+    await this.fetch("/api/pull-requests/refresh", { method: "POST" });
+  }
+
+  async listPullsHiddenRepos(): Promise<string[]> {
+    const raw = await this.fetch<unknown>("/api/pull-requests/hidden-repos");
+    return parseWithFallback(raw, PullsHiddenReposSchema, { repos: [] }, {
+      endpoint: "GET /api/pull-requests/hidden-repos",
+    }).repos;
+  }
+
+  async setPullsHiddenRepos(repos: string[]): Promise<string[]> {
+    const raw = await this.fetch<unknown>("/api/pull-requests/hidden-repos", {
+      method: "PUT",
+      body: JSON.stringify({ repos }),
+    });
+    return parseWithFallback(raw, PullsHiddenReposSchema, { repos }, {
+      endpoint: "PUT /api/pull-requests/hidden-repos",
+    }).repos;
+  }
+
+  async listPullsViews(): Promise<PullsSavedView[]> {
+    const raw = await this.fetch<unknown>("/api/pull-requests/views");
+    return parseWithFallback(raw, PullsViewsResponseSchema, { views: EMPTY_PULLS_VIEWS }, {
+      endpoint: "GET /api/pull-requests/views",
+    }).views as PullsSavedView[];
+  }
+
+  async createPullsView(input: CreatePullsViewInput): Promise<PullsSavedView> {
+    const raw = await this.fetch<unknown>("/api/pull-requests/views", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return this.parsePullsView(raw, "POST /api/pull-requests/views");
+  }
+
+  async updatePullsView(id: string, input: UpdatePullsViewInput): Promise<PullsSavedView> {
+    const raw = await this.fetch<unknown>(`/api/pull-requests/views/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+    return this.parsePullsView(raw, "PATCH /api/pull-requests/views/:id");
+  }
+
+  async deletePullsView(id: string): Promise<void> {
+    await this.fetch(`/api/pull-requests/views/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  private parsePullsView(raw: unknown, endpoint: string): PullsSavedView {
+    const view = parseWithFallback<PullsSavedView | null>(raw, PullsSavedViewSchema, null, { endpoint });
+    if (!view) throw new Error(`${endpoint} returned a malformed view`);
+    return view;
+  }
+
+  async linkPullIssue(repo: string, number: number, issueId: string): Promise<LinkPullIssueResponse> {
+    const raw = await this.fetch<unknown>(`${this.pullPath(repo, number)}/issues`, {
+      method: "POST",
+      body: JSON.stringify({ issue_id: issueId }),
+    });
+    return parseWithFallback(raw, LinkPullIssueResponseSchema, EMPTY_LINK_PULL_ISSUE_RESPONSE, {
+      endpoint: "POST /api/pull-requests/:owner/:repo/:number/issues",
+    });
+  }
+
+  /**
+   * Create an issue from a PR and link it. A 409 carries `code`
+   * (`repo_not_in_workspace`, `active_duplicate_issue` with the existing
+   * `issue`) on the thrown ApiError's `body`.
+   */
+  async createIssueFromPull(repo: string, number: number): Promise<Issue> {
+    const raw = await this.fetch<unknown>(`${this.pullPath(repo, number)}/issue`, { method: "POST" });
+    const issue = parseWithFallback<Issue | null>(raw, IssueSchema, null, {
+      endpoint: "POST /api/pull-requests/:owner/:repo/:number/issue",
+    });
+    if (!issue) throw new Error("POST /api/pull-requests/:owner/:repo/:number/issue returned a malformed issue");
+    return issue;
+  }
+
+  async handOffPull(
+    repo: string,
+    number: number,
+    kind: PullsHandoffKind,
+    agentId: string,
+  ): Promise<HandOffPullResponse> {
+    const endpoint = "POST /api/pull-requests/:owner/:repo/:number/handoff";
+    const raw = await this.fetch<unknown>(`${this.pullPath(repo, number)}/handoff`, {
+      method: "POST",
+      body: JSON.stringify({ kind, agent_id: agentId }),
+    });
+    const parsed = parseWithFallback<HandOffPullResponse | null>(
+      raw,
+      HandOffPullResponseSchema,
+      null,
+      { endpoint },
+    );
+    if (!parsed) throw new Error(`${endpoint} returned a malformed response`);
+    return parsed;
   }
 
   /** Link a PR the workspace already mirrors, by pasted URL or by id (undo). */
