@@ -763,15 +763,27 @@ func TestPRHubWriteBodiesAreSizeCapped(t *testing.T) {
 	p.f.Cleanup(t, `DELETE FROM pr_hub_saved_view WHERE workspace_id = $1`, p.ws)
 	admin := p.user(t, "admin")
 	view := p.createView(t, admin, "Capped")["id"].(string)
+	p.f.Member(t, p.ws, testUserID, "owner")
+	// Every body is valid under all other rules (the padding sits in an
+	// ignored field), so only the size cap can reject it.
 	pad := strings.Repeat("x", 70<<10)
 
-	if rec := p.putHidden(admin, []string{pad}); rec.Code != http.StatusBadRequest {
+	rec := prHubCall(testHandler.ReplacePRHubHiddenRepos, http.MethodPut, "/api/pull-requests/hidden-repos", p.ws, admin,
+		map[string]any{"repos": []string{"acme/api"}, "pad": pad}, nil)
+	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("oversized PUT hidden-repos: %d, want 400", rec.Code)
 	}
-	if rec := p.viewCall(testHandler.CreatePRHubSavedView, http.MethodPost, admin, map[string]any{"name": pad, "filters": map[string]string{}}, ""); rec.Code != http.StatusBadRequest {
+	if got := p.getHidden(t, p.ws); len(got) != 0 {
+		t.Fatalf("oversized PUT stored %v", got)
+	}
+	rec = p.viewCall(testHandler.CreatePRHubSavedView, http.MethodPost, admin,
+		map[string]any{"name": "Ok", "filters": map[string]string{"q": "fix"}, "pad": pad}, "")
+	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("oversized POST view: %d, want 400", rec.Code)
 	}
-	if rec := p.viewCall(testHandler.UpdatePRHubSavedView, http.MethodPatch, admin, map[string]any{"name": pad}, view); rec.Code != http.StatusBadRequest {
+	rec = p.viewCall(testHandler.UpdatePRHubSavedView, http.MethodPatch, admin,
+		map[string]any{"name": "Renamed", "pad": pad}, view)
+	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("oversized PATCH view: %d, want 400", rec.Code)
 	}
 }
