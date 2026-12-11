@@ -368,7 +368,8 @@
       "not_equals": "is not",
       "contains": "contains",
       "in": "is one of",
-      "exists": "exists"
+      "exists": "exists",
+      "present": "is present"
     },
     "event_filter_condition_path_label": "Payload field",
     "event_filter_condition_path_placeholder": "Payload field, e.g. pull_request.base.ref",

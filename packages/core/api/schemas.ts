@@ -3153,7 +3153,7 @@ const WebhookPayloadConditionFailureSchema = z.object({
   condition_index: z.number().int().nonnegative(),
   condition: z.object({
     path: z.string(),
-    op: z.enum(["equals", "not_equals", "contains", "in", "exists"]),
+    op: z.enum(["equals", "not_equals", "contains", "in", "exists", "present"]),
     value: z.union([z.string(), z.number(), z.boolean()]).optional(),
     values: z.array(z.union([z.string(), z.number(), z.boolean()])).optional(),
     ignore_case: z.boolean().optional(),

@@ -385,7 +385,8 @@
       "not_equals": "不是",
       "contains": "包含",
       "in": "是其中之一",
-      "exists": "存在"
+      "exists": "存在",
+      "present": "存在（含 null）"
     },
     "event_filter_condition_path_label": "本文欄位",
     "event_filter_condition_path_placeholder": "本文欄位，例如 pull_request.base.ref",

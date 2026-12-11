@@ -368,7 +368,8 @@
       "not_equals": "n'est pas",
       "contains": "contient",
       "in": "est parmi",
-      "exists": "existe"
+      "exists": "existe",
+      "present": "est présent"
     },
     "event_filter_condition_path_label": "Champ de la charge utile",
     "event_filter_condition_path_placeholder": "Champ de la charge utile, ex. pull_request.base.ref",

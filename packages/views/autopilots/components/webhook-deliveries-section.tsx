@@ -38,7 +38,7 @@ import type {
   WebhookDeliveryStatus,
   WebhookSignatureStatus,
 } from "@multica/core/types";
-import { formatConditionValue } from "./webhook-payload-condition";
+import { formatConditionValue, isValuelessOp } from "./webhook-payload-condition";
 
 // --- Status visuals -------------------------------------------------------
 
@@ -408,7 +408,7 @@ function DeliveryIgnoreDetails({ delivery }: { delivery: WebhookDelivery }) {
           <p className="break-all">
             <code>{failure.condition.path}</code>{" "}
             {t(($) => $.dialog.event_filter_condition_ops[failure.condition.op])}{" "}
-            {failure.condition.op !== "exists" && <code>{formatConditionValue(failure.condition)}</code>}
+            {!isValuelessOp(failure.condition.op) && <code>{formatConditionValue(failure.condition)}</code>}
             {failure.condition.ignore_case && <span className="ml-1 text-muted-foreground">({t(($) => $.dialog.event_filter_condition_ignore_case)})</span>}
           </p>
           <dl className="space-y-1">

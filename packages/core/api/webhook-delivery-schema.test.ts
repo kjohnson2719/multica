@@ -20,6 +20,12 @@ describe("webhook delivery filter diagnostics", () => {
     expect(ListWebhookDeliveriesResponseSchema.parse({ deliveries: [delivery] }).deliveries[0]?.payload_condition_failure).toEqual(failure);
   });
 
+  it("keeps a present-op condition failure", () => {
+    const present = { ...failure, condition: { path: "merged_at", op: "present" }, actual_values: [], missing: true };
+    const delivery = { ...EMPTY_WEBHOOK_DELIVERY, status: "ignored", reason_code: "payload_filtered", payload_condition_failure: present };
+    expect(WebhookDeliveryResponseSchema.parse(delivery).payload_condition_failure).toEqual(present);
+  });
+
   it("reads older servers and drops malformed diagnostics without losing the delivery", () => {
     expect(WebhookDeliveryResponseSchema.parse(EMPTY_WEBHOOK_DELIVERY).payload_condition_failure).toBeUndefined();
     for (const malformed of [{}, { ...failure, actual_values: [42] }, { ...failure, condition: { path: "x", op: "future_operator" } }]) {

@@ -386,7 +386,8 @@
       "not_equals": "no es",
       "contains": "contiene",
       "in": "es uno de",
-      "exists": "existe"
+      "exists": "existe",
+      "present": "está presente"
     },
     "event_filter_condition_path_label": "Campo del contenido",
     "event_filter_condition_path_placeholder": "Campo del contenido, p. ej., pull_request.base.ref",
