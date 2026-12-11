@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/agentconfig"
 	"github.com/multica-ai/multica/server/internal/entitlement"
+	"github.com/multica-ai/multica/server/internal/featureflags"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -51,10 +52,15 @@ type AgentRuntimeResponse struct {
 	ProfileID *string `json:"profile_id"`
 	// MaxConcurrentTasks caps tasks running at once across every agent bound
 	// to this runtime (GitHub #9626); null means no runtime-wide cap.
-	MaxConcurrentTasks *int32  `json:"max_concurrent_tasks"`
-	LastSeenAt         *string `json:"last_seen_at"`
-	CreatedAt          string  `json:"created_at"`
-	UpdatedAt          string  `json:"updated_at"`
+	MaxConcurrentTasks *int32 `json:"max_concurrent_tasks"`
+	// PoolRole is whether this machine's runtime serves pooled agents:
+	// "none", "team" (any member's pooled run) or "personal" (only runs its
+	// owner originated). Set per machine by its owner; registration never
+	// writes it.
+	PoolRole   string  `json:"pool_role"`
+	LastSeenAt *string `json:"last_seen_at"`
+	CreatedAt  string  `json:"created_at"`
+	UpdatedAt  string  `json:"updated_at"`
 }
 
 func runtimeToResponse(rt db.AgentRuntime) AgentRuntimeResponse {
@@ -83,11 +89,29 @@ func runtimeToResponse(rt db.AgentRuntime) AgentRuntimeResponse {
 		SharedWith:         runtimeSharedWithStrings(rt.SharedWith),
 		ProfileID:          uuidToPtr(rt.ProfileID),
 		MaxConcurrentTasks: int4ToPtr(rt.MaxConcurrentTasks),
+		PoolRole:           runtimePoolRoleOrNone(rt.PoolRole),
 		LastSeenAt:         timestampToPtr(rt.LastSeenAt),
 		CreatedAt:          timestampToString(rt.CreatedAt),
 		UpdatedAt:          timestampToString(rt.UpdatedAt),
 	}
 }
+
+// runtimePoolRoleOrNone reports a row built without its pool_role (a
+// hand-assembled db.AgentRuntime) as "none", the column default.
+func runtimePoolRoleOrNone(role string) string {
+	if role == "" {
+		return poolRoleNone
+	}
+	return role
+}
+
+// Runtime pool roles (agent_runtime.pool_role). There is no DB CHECK
+// constraint; UpdateAgentRuntime is the only writer and validates the enum.
+const (
+	poolRoleNone     = "none"
+	poolRoleTeam     = "team"
+	poolRolePersonal = "personal"
+)
 
 // Runtime Usage
 
@@ -499,6 +523,29 @@ type UpdateAgentRuntimeRequest struct {
 	// cap. Absent leaves it unchanged. Owner / workspace admin only.
 	MaxConcurrentTasks json.RawMessage `json:"max_concurrent_tasks,omitempty"`
 	maxConcurrentTasks pgtype.Int4
+	// PoolRole ("none" | "team" | "personal") lends this machine to pooled
+	// agents. It applies to every local runtime on the machine (daemon_id)
+	// that the requester owns. Runtime owner only, like visibility: it is the
+	// owner's consent to run teammates' work on their machine. Behind the
+	// agent_pools_v1 flag.
+	PoolRole *string `json:"pool_role,omitempty"`
+}
+
+func validRuntimePoolRole(role string) bool {
+	return role == poolRoleNone || role == poolRoleTeam || role == poolRolePersonal
+}
+
+// runtimePoolRoleNarrows reports whether moving from prev to next takes away
+// pooled runs the runtime could take before: leaving the team pool (to
+// personal or none), or leaving the personal pool.
+func runtimePoolRoleNarrows(prev, next string) bool {
+	switch prev {
+	case poolRoleTeam:
+		return next != poolRoleTeam
+	case poolRolePersonal:
+		return next == poolRoleNone
+	}
+	return false
 }
 
 // parseRuntimeMaxConcurrentTasks decodes the tri-state PATCH field: JSON null
@@ -526,7 +573,8 @@ const maxRuntimeCustomNameLen = 100
 // is editable; the request shape is open-ended so future fields (display
 // name, description) can be added without a route change.
 // Workspace-membership-checked; write access is gated by canEditRuntime, and
-// `visibility` carries the narrower owner-only gate on top (MUL-6126).
+// `visibility` and `pool_role` carry the narrower owner-only gate on top
+// (MUL-6126).
 func (h *Handler) UpdateAgentRuntime(w http.ResponseWriter, r *http.Request) {
 	runtimeID := chi.URLParam(r, "runtimeId")
 	rt, member, ok := h.loadRuntimeForRequest(w, r, obsmetrics.RuntimeLookupSourceRuntimeAPI, runtimeID)
@@ -570,6 +618,36 @@ func (h *Handler) UpdateAgentRuntime(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
+		}
+	}
+	applyPoolRole := false
+	if req.PoolRole != nil {
+		if !featureflags.AgentPoolsV1Enabled(r.Context(), h.FeatureFlags) {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
+		if !validRuntimePoolRole(*req.PoolRole) {
+			writeError(w, http.StatusBadRequest, "pool_role must be 'none', 'team' or 'personal'")
+			return
+		}
+		unchanged := *req.PoolRole == runtimePoolRoleOrNone(rt.PoolRole)
+		switch {
+		case !h.isRuntimeOwner(r, member, rt):
+			// An admin's PATCH-as-PUT client echoing the current role is not
+			// lending anyone's machine; only a real change is refused.
+			if !unchanged {
+				writeError(w, http.StatusForbidden, "only the runtime owner can change its pool role")
+				return
+			}
+		case !rt.DaemonID.Valid || rt.RuntimeMode != "local":
+			if !unchanged {
+				writeError(w, http.StatusBadRequest, "only a local runtime on a machine can join the pool")
+				return
+			}
+		default:
+			// The owner always applies it, even when this row already
+			// matches, so every runtime on the machine converges.
+			applyPoolRole = true
 		}
 	}
 
@@ -673,6 +751,47 @@ func (h *Handler) UpdateAgentRuntime(w http.ResponseWriter, r *http.Request) {
 		// poll.
 		if h.TaskService != nil {
 			h.TaskService.NotifyRuntimeCapacityChanged(rt.ID)
+		}
+	}
+
+	// Pool role is applied last: everything above can still refuse (e.g. the
+	// visibility 409), and a refused PATCH must not have changed the machine.
+	if applyPoolRole {
+		role := *req.PoolRole
+		rows, err := h.Queries.UpdateAgentRuntimePoolRoleForMachine(r.Context(), db.UpdateAgentRuntimePoolRoleForMachineParams{
+			PoolRole:    role,
+			WorkspaceID: rt.WorkspaceID,
+			DaemonID:    rt.DaemonID.String,
+			OwnerID:     member.UserID,
+		})
+		if err != nil {
+			slog.Error("UpdateAgentRuntimePoolRoleForMachine failed", "error", err, "runtime_id", runtimeID)
+			writeError(w, http.StatusInternalServerError, "failed to update runtime")
+			return
+		}
+		var narrowed []pgtype.UUID
+		for _, row := range rows {
+			if row.ID == runtimeUUID {
+				rt.PoolRole = role
+			}
+			if runtimePoolRoleNarrows(row.PreviousPoolRole, role) {
+				narrowed = append(narrowed, row.ID)
+			}
+		}
+		changed = true
+		// The update has committed (and holds no locks now), so the agent
+		// locks each move takes cannot invert the runtime -> agent order.
+		// Failure here only delays the move: the rebalancer sweep re-places
+		// tasks whose runtime became ineligible.
+		if len(narrowed) > 0 && h.TaskService != nil {
+			moved, err := h.TaskService.RelocatePooledQueuedTasks(r.Context(), narrowed, service.PoolMoveReasonLeftPool)
+			if err != nil {
+				slog.Warn("relocating pooled tasks after pool role change failed; the rebalancer will retry",
+					"runtime_id", runtimeID, "pool_role", role, "moved", moved, "error", err)
+			} else if moved > 0 {
+				slog.Info("relocated pooled tasks after pool role change",
+					"runtime_id", runtimeID, "pool_role", role, "moved", moved)
+			}
 		}
 	}
 
@@ -1158,6 +1277,13 @@ func (h *Handler) canUseRuntimeForAgent(r *http.Request, member db.Member, rt db
 // organisational actions — rename, delete — that do not hand anyone else's
 // credentials out.
 func (h *Handler) canSetRuntimeVisibility(r *http.Request, member db.Member, rt db.AgentRuntime) bool {
+	return h.isRuntimeOwner(r, member, rt)
+}
+
+// isRuntimeOwner reports whether the request is the runtime's owner acting as
+// themselves. Gates the owner's consent decisions — visibility and pool role —
+// which workspace admins do not get.
+func (h *Handler) isRuntimeOwner(r *http.Request, member db.Member, rt db.AgentRuntime) bool {
 	return rt.OwnerID.Valid && rt.OwnerID == member.UserID && h.requestIsUser(r, rt.OwnerID)
 }
 
@@ -1462,6 +1588,11 @@ func (h *Handler) DeleteAgentRuntime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Re-place queued pooled runs before the teardown below would cancel them.
+	// Outside the transaction: moves take agent locks, the teardown holds the
+	// runtime row (MUL-9501).
+	h.TaskService.RelocatePooledTasksBeforeTeardown(r.Context(), rt.ID)
+
 	tx, err := h.TxStarter.Begin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to delete runtime")
@@ -1660,6 +1791,11 @@ func (h *Handler) UnbindAgentsAndDeleteRuntime(w http.ResponseWriter, r *http.Re
 			"workspace_id", wsID,
 			"deleted_by", userID)
 	}
+
+	// Re-place queued pooled runs before the teardown below would cancel them.
+	// Outside the transaction: moves take agent locks, the teardown holds the
+	// runtime row (MUL-9501).
+	h.TaskService.RelocatePooledTasksBeforeTeardown(r.Context(), rt.ID)
 
 	tx, err := h.TxStarter.Begin(r.Context())
 	if err != nil {

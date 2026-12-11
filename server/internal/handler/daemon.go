@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -365,6 +366,11 @@ type DaemonRegisterRequest struct {
 		CommandName string `json:"command_name"`
 		Reason      string `json:"reason"`
 	} `json:"failed_profiles"`
+	// MaxConcurrentTasks is the daemon's machine-wide task limit
+	// (MULTICA_DAEMON_MAX_CONCURRENT_TASKS). Pooled placement reads it as the
+	// machine's capacity. Older daemons omit it (0); the stored value is then
+	// left as it was (NULL on a new machine, meaning the default).
+	MaxConcurrentTasks int `json:"max_concurrent_tasks,omitempty"`
 }
 
 type daemonWorkspaceReposResponse struct {
@@ -918,6 +924,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				Visibility:     prow.Visibility,
 				SharedWith:     prow.SharedWith,
 				ProfileID:      prow.ProfileID,
+				PoolRole:       prow.PoolRole, // never written by the upsert
 			}
 		} else {
 			row, err := qtx.UpsertAgentRuntime(r.Context(), db.UpsertAgentRuntimeParams{
@@ -972,6 +979,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				Visibility:     row.Visibility,
 				SharedWith:     row.SharedWith,
 				ProfileID:      row.ProfileID,
+				PoolRole:       row.PoolRole, // never written by the upsert
 			}
 		}
 
@@ -1117,6 +1125,21 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 			DaemonID:    prow.DaemonID,
 			CustomName:  prow.CustomName,
 		}, prow.Inserted)
+	}
+
+	// The machine-wide limit lives beside the rows the upserts just wrote (they
+	// never touch it, nor pool_role). Inside the registration transaction, so it
+	// is serialized per (workspace, daemon_id) with every other registration.
+	if req.MaxConcurrentTasks > 0 {
+		if err := qtx.SetDaemonMaxConcurrentTasks(r.Context(), db.SetDaemonMaxConcurrentTasksParams{
+			Value:       int32(min(req.MaxConcurrentTasks, math.MaxInt32)),
+			WorkspaceID: wsUUID,
+			DaemonID:    req.DaemonID,
+		}); err != nil {
+			slog.Warn("register: record daemon max concurrent tasks failed", append(logger.RequestAttrs(r), "error", err)...)
+			writeError(w, http.StatusInternalServerError, "failed to register runtime")
+			return
+		}
 	}
 
 	if err := tx.Commit(r.Context()); err != nil {

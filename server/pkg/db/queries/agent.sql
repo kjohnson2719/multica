@@ -338,6 +338,7 @@ SELECT * FROM agent
 WHERE runtime_id = @runtime_id
   AND owner_id IS DISTINCT FROM @runtime_owner_id
   AND NOT COALESCE(owner_id = ANY(@shared_with::uuid[]), false)
+  AND placement_mode <> 'pooled'
 ORDER BY name ASC;
 
 -- name: ListNonOwnerAgentsByRuntimeForUpdate :many
@@ -347,6 +348,7 @@ SELECT * FROM agent
 WHERE runtime_id = @runtime_id
   AND owner_id IS DISTINCT FROM @runtime_owner_id
   AND NOT COALESCE(owner_id = ANY(@shared_with::uuid[]), false)
+  AND placement_mode <> 'pooled'
 ORDER BY id
 FOR UPDATE NOWAIT;
 

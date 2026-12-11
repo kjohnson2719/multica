@@ -260,6 +260,9 @@ WHERE task.agent_id = agent.id
   AND task.runtime_id = $2
   AND agent.owner_id IS DISTINCT FROM $3
   AND NOT COALESCE(agent.owner_id = ANY($4::uuid[]), false)
+  -- Pool role, not visibility, governs pooled agents; their queued work on a
+  -- runtime that became ineligible is re-placed by the pool rebalancer.
+  AND agent.placement_mode <> 'pooled'
   AND task.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
 RETURNING task.id, task.agent_id, task.issue_id, task.status, task.priority, task.dispatched_at, task.started_at, task.completed_at, task.result, task.error, task.created_at, task.context, task.runtime_id, task.session_id, task.work_dir, task.trigger_comment_id, task.chat_session_id, task.autopilot_run_id, task.attempt, task.max_attempts, task.parent_task_id, task.failure_reason, task.trigger_summary, task.force_fresh_session, task.is_leader_task, task.wait_reason, task.initiator_user_id, task.handoff_note, task.prepare_lease_expires_at, task.squad_id, task.runtime_mcp_overlay, task.escalation_for_task_id, task.fire_at, task.originator_user_id, task.runtime_connected_apps, task.coalesced_comment_ids, task.delivered_comment_ids, task.chat_input_task_id, task.chat_finalize_deferred_at, task.originator_source, task.delegated_from_task_id, task.retry_of_task_id, task.rerun_of_task_id, task.rule_version_id, task.trigger_evidence_kind, task.trigger_evidence_ref_id, task.accountable_user_id, task.session_rollout_missing, task.retired_session_id, task.quick_actions_disabled, task.regenerate_quick_actions_for, task.branch_name, task.durable_work_dir, task.channel_context_revision, task.comment_thread_id, task.cancelled_by_type, task.cancelled_by_id, task.cancelled_by_name, task.issue_snapshot, task.workflow_step, task.usage_squad_id, task.doc_id, task.doc_thread_id, task.doc_comment_id, task.transcript_purged_at, task.transcript_purged_by, task.first_dispatched_at, task.placement
 `
@@ -886,6 +889,7 @@ SELECT EXISTS (
   WHERE agent_runtime.id = $1
     AND status = 'offline'
     AND last_seen_at < now() - make_interval(secs => $2::double precision)
+    AND pool_role = 'none'
     AND NOT EXISTS (
       SELECT 1 FROM runtime_profile p
       WHERE p.id = agent_runtime.profile_id AND p.workspace_id = agent_runtime.workspace_id
@@ -1092,6 +1096,7 @@ JOIN agent ON agent.id = task.agent_id
 WHERE task.runtime_id = $1
   AND agent.owner_id IS DISTINCT FROM $2
   AND NOT COALESCE(agent.owner_id = ANY($3::uuid[]), false)
+  AND agent.placement_mode <> 'pooled'
   AND task.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
 ORDER BY task.id
 `
@@ -1200,6 +1205,7 @@ JOIN agent ON agent.id = task.agent_id
 WHERE task.runtime_id = $1
   AND agent.owner_id IS DISTINCT FROM $2
   AND NOT COALESCE(agent.owner_id = ANY($3::uuid[]), false)
+  AND agent.placement_mode <> 'pooled'
   AND task.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
 ORDER BY task.id
 FOR UPDATE OF task
@@ -1398,6 +1404,9 @@ const listStaleOfflineRuntimeGCCandidates = `-- name: ListStaleOfflineRuntimeGCC
 SELECT id FROM agent_runtime
 WHERE status = 'offline'
   AND last_seen_at < now() - make_interval(secs => $1::double precision)
+  -- Pool members keep their role through long outages (a team server that is
+  -- down for a while must come back still in the pool).
+  AND pool_role = 'none'
   AND NOT EXISTS (
     SELECT 1 FROM runtime_profile p
     WHERE p.id = agent_runtime.profile_id AND p.workspace_id = agent_runtime.workspace_id
@@ -1661,6 +1670,7 @@ WHERE EXISTS (
       AND task.runtime_id = $1
       AND agent.owner_id IS DISTINCT FROM $2
       AND NOT COALESCE(agent.owner_id = ANY($3::uuid[]), false)
+      AND agent.placement_mode <> 'pooled'
       AND task.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
 )
 ORDER BY cs.id
@@ -2179,6 +2189,7 @@ SET runtime_id = NULL, updated_at = now()
 WHERE runtime_id = $1
   AND owner_id IS DISTINCT FROM $2
   AND NOT COALESCE(owner_id = ANY($3::uuid[]), false)
+  AND placement_mode <> 'pooled'
 RETURNING id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility, placement_mode, pool_provider, pool_runtime_profile_id
 `
 
@@ -2189,7 +2200,8 @@ type UnbindNonOwnerAgentsFromRuntimeParams struct {
 }
 
 // Companion to CancelNonOwnerTasksByRuntime: preserve agents belonging to
-// the runtime owner or to recipients who retain access.
+// the runtime owner or to recipients who retain access. Pooled agents are
+// governed by pool role, not visibility, and are left alone.
 func (q *Queries) UnbindNonOwnerAgentsFromRuntime(ctx context.Context, arg UnbindNonOwnerAgentsFromRuntimeParams) ([]Agent, error) {
 	rows, err := q.db.Query(ctx, unbindNonOwnerAgentsFromRuntime, arg.RuntimeID, arg.RuntimeOwnerID, arg.SharedWith)
 	if err != nil {

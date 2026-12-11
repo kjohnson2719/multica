@@ -415,6 +415,7 @@ JOIN agent ON agent.id = task.agent_id
 WHERE task.runtime_id = @runtime_id
   AND agent.owner_id IS DISTINCT FROM @runtime_owner_id
   AND NOT COALESCE(agent.owner_id = ANY(@shared_with::uuid[]), false)
+  AND agent.placement_mode <> 'pooled'
   AND task.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
 ORDER BY task.id;
 
@@ -427,6 +428,7 @@ JOIN agent ON agent.id = task.agent_id
 WHERE task.runtime_id = @runtime_id
   AND agent.owner_id IS DISTINCT FROM @runtime_owner_id
   AND NOT COALESCE(agent.owner_id = ANY(@shared_with::uuid[]), false)
+  AND agent.placement_mode <> 'pooled'
   AND task.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
 ORDER BY task.id
 FOR UPDATE OF task;
@@ -448,6 +450,7 @@ WHERE EXISTS (
       AND task.runtime_id = @runtime_id
       AND agent.owner_id IS DISTINCT FROM @runtime_owner_id
       AND NOT COALESCE(agent.owner_id = ANY(@shared_with::uuid[]), false)
+      AND agent.placement_mode <> 'pooled'
       AND task.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
 )
 ORDER BY cs.id
@@ -471,6 +474,9 @@ WHERE task.agent_id = agent.id
   AND task.runtime_id = @runtime_id
   AND agent.owner_id IS DISTINCT FROM @runtime_owner_id
   AND NOT COALESCE(agent.owner_id = ANY(@shared_with::uuid[]), false)
+  -- Pool role, not visibility, governs pooled agents; their queued work on a
+  -- runtime that became ineligible is re-placed by the pool rebalancer.
+  AND agent.placement_mode <> 'pooled'
   AND task.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
 RETURNING task.*;
 
@@ -518,12 +524,14 @@ RETURNING *;
 
 -- name: UnbindNonOwnerAgentsFromRuntime :many
 -- Companion to CancelNonOwnerTasksByRuntime: preserve agents belonging to
--- the runtime owner or to recipients who retain access.
+-- the runtime owner or to recipients who retain access. Pooled agents are
+-- governed by pool role, not visibility, and are left alone.
 UPDATE agent
 SET runtime_id = NULL, updated_at = now()
 WHERE runtime_id = @runtime_id
   AND owner_id IS DISTINCT FROM @runtime_owner_id
   AND NOT COALESCE(owner_id = ANY(@shared_with::uuid[]), false)
+  AND placement_mode <> 'pooled'
 RETURNING *;
 
 -- name: DeleteAgentRuntime :exec
@@ -652,6 +660,9 @@ WHERE id = $1;
 SELECT id FROM agent_runtime
 WHERE status = 'offline'
   AND last_seen_at < now() - make_interval(secs => @stale_seconds::double precision)
+  -- Pool members keep their role through long outages (a team server that is
+  -- down for a while must come back still in the pool).
+  AND pool_role = 'none'
   AND NOT EXISTS (
     SELECT 1 FROM runtime_profile p
     WHERE p.id = agent_runtime.profile_id AND p.workspace_id = agent_runtime.workspace_id
@@ -684,6 +695,7 @@ SELECT EXISTS (
   WHERE agent_runtime.id = @id
     AND status = 'offline'
     AND last_seen_at < now() - make_interval(secs => @stale_seconds::double precision)
+    AND pool_role = 'none'
     AND NOT EXISTS (
       SELECT 1 FROM runtime_profile p
       WHERE p.id = agent_runtime.profile_id AND p.workspace_id = agent_runtime.workspace_id

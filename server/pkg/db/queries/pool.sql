@@ -271,3 +271,36 @@ WHERE id = sqlc.arg(id)::uuid
   AND status = 'queued'
   AND runtime_id = sqlc.arg(old_runtime_id)::uuid
   AND lock_task_owner_rows(agent_id, NULL, sqlc.arg(new_runtime_id)::uuid);
+
+-- name: UpdateAgentRuntimePoolRoleForMachine :many
+-- Sets pool_role on every local runtime of one machine (workspace + daemon_id)
+-- that owner_id owns, returning each row's previous role so the caller can
+-- relocate queued pooled tasks off runtimes whose role narrowed. Only
+-- agent_runtime rows are locked (FOR NO KEY UPDATE, id order), never agent
+-- rows, so this cannot invert the agent -> runtime lock order (MUL-9501).
+-- Registration upserts never write pool_role, so a daemon restart keeps it.
+WITH prev AS (
+    SELECT id, pool_role
+    FROM agent_runtime
+    WHERE workspace_id = sqlc.arg(workspace_id)::uuid
+      AND daemon_id = sqlc.arg(daemon_id)::text
+      AND owner_id = sqlc.arg(owner_id)::uuid
+      AND runtime_mode = 'local'
+    ORDER BY id
+    FOR NO KEY UPDATE
+)
+UPDATE agent_runtime r
+SET pool_role = sqlc.arg(pool_role)::text, updated_at = now()
+FROM prev
+WHERE r.id = prev.id
+RETURNING r.id, prev.pool_role AS previous_pool_role;
+
+-- name: SetDaemonMaxConcurrentTasks :exec
+-- Records the machine-wide task limit a daemon reported at registration on
+-- every runtime row of that daemon in the workspace. Placement and the
+-- rebalancer read it as the machine's capacity (NULL means the default).
+UPDATE agent_runtime
+SET daemon_max_concurrent_tasks = sqlc.arg(value)::int
+WHERE workspace_id = sqlc.arg(workspace_id)::uuid
+  AND daemon_id = sqlc.arg(daemon_id)::text
+  AND daemon_max_concurrent_tasks IS DISTINCT FROM sqlc.arg(value)::int;

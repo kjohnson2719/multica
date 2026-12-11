@@ -3177,6 +3177,9 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 		"launched_by":       d.cfg.LaunchedBy,
 		"runtimes":          runtimes,
 		"failed_profiles":   failedProfiles,
+		// The machine-wide task limit, so the server can place pooled runs
+		// by free capacity. Older servers ignore it.
+		"max_concurrent_tasks": d.cfg.MaxConcurrentTasks,
 	}
 
 	resp, err := d.client.Register(ctx, req)
@@ -3224,6 +3227,8 @@ func (d *Daemon) registerBuiltinRuntimesForWorkspaceLocked(ctx context.Context, 
 		// Deliberately empty: this call carries no profiles, so it must not
 		// report profile failures either.
 		"failed_profiles": []map[string]string{},
+		// See registerRuntimesForWorkspaceBatchLocked.
+		"max_concurrent_tasks": d.cfg.MaxConcurrentTasks,
 	}
 	resp, err := d.client.Register(ctx, req)
 	if err != nil {

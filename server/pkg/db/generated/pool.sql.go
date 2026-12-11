@@ -561,6 +561,28 @@ func (q *Queries) MovePooledQueuedTask(ctx context.Context, arg MovePooledQueued
 	return result.RowsAffected(), nil
 }
 
+const setDaemonMaxConcurrentTasks = `-- name: SetDaemonMaxConcurrentTasks :exec
+UPDATE agent_runtime
+SET daemon_max_concurrent_tasks = $1::int
+WHERE workspace_id = $2::uuid
+  AND daemon_id = $3::text
+  AND daemon_max_concurrent_tasks IS DISTINCT FROM $1::int
+`
+
+type SetDaemonMaxConcurrentTasksParams struct {
+	Value       int32       `json:"value"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	DaemonID    string      `json:"daemon_id"`
+}
+
+// Records the machine-wide task limit a daemon reported at registration on
+// every runtime row of that daemon in the workspace. Placement and the
+// rebalancer read it as the machine's capacity (NULL means the default).
+func (q *Queries) SetDaemonMaxConcurrentTasks(ctx context.Context, arg SetDaemonMaxConcurrentTasksParams) error {
+	_, err := q.db.Exec(ctx, setDaemonMaxConcurrentTasks, arg.Value, arg.WorkspaceID, arg.DaemonID)
+	return err
+}
+
 const setTaskPlacement = `-- name: SetTaskPlacement :exec
 UPDATE agent_task_queue SET placement = $1::jsonb WHERE id = $2
 `
@@ -573,4 +595,65 @@ type SetTaskPlacementParams struct {
 func (q *Queries) SetTaskPlacement(ctx context.Context, arg SetTaskPlacementParams) error {
 	_, err := q.db.Exec(ctx, setTaskPlacement, arg.Placement, arg.ID)
 	return err
+}
+
+const updateAgentRuntimePoolRoleForMachine = `-- name: UpdateAgentRuntimePoolRoleForMachine :many
+WITH prev AS (
+    SELECT id, pool_role
+    FROM agent_runtime
+    WHERE workspace_id = $2::uuid
+      AND daemon_id = $3::text
+      AND owner_id = $4::uuid
+      AND runtime_mode = 'local'
+    ORDER BY id
+    FOR NO KEY UPDATE
+)
+UPDATE agent_runtime r
+SET pool_role = $1::text, updated_at = now()
+FROM prev
+WHERE r.id = prev.id
+RETURNING r.id, prev.pool_role AS previous_pool_role
+`
+
+type UpdateAgentRuntimePoolRoleForMachineParams struct {
+	PoolRole    string      `json:"pool_role"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	DaemonID    string      `json:"daemon_id"`
+	OwnerID     pgtype.UUID `json:"owner_id"`
+}
+
+type UpdateAgentRuntimePoolRoleForMachineRow struct {
+	ID               pgtype.UUID `json:"id"`
+	PreviousPoolRole string      `json:"previous_pool_role"`
+}
+
+// Sets pool_role on every local runtime of one machine (workspace + daemon_id)
+// that owner_id owns, returning each row's previous role so the caller can
+// relocate queued pooled tasks off runtimes whose role narrowed. Only
+// agent_runtime rows are locked (FOR NO KEY UPDATE, id order), never agent
+// rows, so this cannot invert the agent -> runtime lock order (MUL-9501).
+// Registration upserts never write pool_role, so a daemon restart keeps it.
+func (q *Queries) UpdateAgentRuntimePoolRoleForMachine(ctx context.Context, arg UpdateAgentRuntimePoolRoleForMachineParams) ([]UpdateAgentRuntimePoolRoleForMachineRow, error) {
+	rows, err := q.db.Query(ctx, updateAgentRuntimePoolRoleForMachine,
+		arg.PoolRole,
+		arg.WorkspaceID,
+		arg.DaemonID,
+		arg.OwnerID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UpdateAgentRuntimePoolRoleForMachineRow{}
+	for rows.Next() {
+		var i UpdateAgentRuntimePoolRoleForMachineRow
+		if err := rows.Scan(&i.ID, &i.PreviousPoolRole); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

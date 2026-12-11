@@ -341,6 +341,14 @@ func (s *TaskService) rebalancePooledQueue(ctx context.Context, now time.Time, l
 	return moved, errors.Join(errs...)
 }
 
+// Move reasons RelocatePooledQueuedTasks callers stamp on placement.move_reason.
+const (
+	// PoolMoveReasonLeftPool: the runtime's pool role narrowed.
+	PoolMoveReasonLeftPool = "runtime_left_pool"
+	// PoolMoveReasonRuntimeDeleted: the runtime is being deleted.
+	PoolMoveReasonRuntimeDeleted = "runtime_deleted"
+)
+
 // RelocatePooledQueuedTasks moves every queued pooled task on runtimeIDs to
 // another machine, excluding the machines behind all of those runtimes, and
 // records reason on each move. A task no other machine can take stays where it

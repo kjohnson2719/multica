@@ -6280,6 +6280,7 @@ SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibil
 WHERE runtime_id = $1
   AND owner_id IS DISTINCT FROM $2
   AND NOT COALESCE(owner_id = ANY($3::uuid[]), false)
+  AND placement_mode <> 'pooled'
 ORDER BY name ASC
 `
 
@@ -6354,6 +6355,7 @@ SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibil
 WHERE runtime_id = $1
   AND owner_id IS DISTINCT FROM $2
   AND NOT COALESCE(owner_id = ANY($3::uuid[]), false)
+  AND placement_mode <> 'pooled'
 ORDER BY id
 FOR UPDATE NOWAIT
 `
