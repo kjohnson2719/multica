@@ -80,7 +80,8 @@ SET state = 'closed', closed_at = COALESCE(closed_at, now())
 WHERE workspace_id = $1
   AND repo_owner = $2
   AND repo_name = $3
-  AND number = ANY(sqlc.arg(numbers)::int[]);
+  AND number = ANY(sqlc.arg(numbers)::int[])
+  AND state IN ('open', 'draft');
 
 -- name: GetPRHubPullRequest :one
 SELECT * FROM pr_hub_pull_request
@@ -151,8 +152,8 @@ WHERE installation_id = $1;
 INSERT INTO pr_hub_sync_state (installation_id, last_full_sync_at, backfilled_at)
 VALUES ($1, $2, $3)
 ON CONFLICT (installation_id) DO UPDATE SET
-    last_full_sync_at = EXCLUDED.last_full_sync_at,
-    backfilled_at = EXCLUDED.backfilled_at;
+    last_full_sync_at = COALESCE(EXCLUDED.last_full_sync_at, pr_hub_sync_state.last_full_sync_at),
+    backfilled_at = COALESCE(EXCLUDED.backfilled_at, pr_hub_sync_state.backfilled_at);
 
 -- name: ListPRHubUnbackfilledInstallations :many
 -- Reads the upstream installation table; the hub schema itself does not depend on it.
@@ -161,6 +162,11 @@ FROM github_installation gi
 LEFT JOIN pr_hub_sync_state s ON s.installation_id = gi.installation_id
 WHERE s.backfilled_at IS NULL
 ORDER BY gi.installation_id;
+
+-- name: ListPRHubInstallations :many
+-- Every installation bound to at least one workspace, for the periodic sweep.
+SELECT DISTINCT installation_id FROM github_installation
+ORDER BY installation_id;
 
 -- name: ListPRHubWorkspacesForInstallation :many
 SELECT workspace_id FROM github_installation

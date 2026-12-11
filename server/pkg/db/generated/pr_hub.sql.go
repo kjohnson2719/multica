@@ -245,6 +245,32 @@ func (q *Queries) ListPRHubHiddenRepos(ctx context.Context, workspaceID pgtype.U
 	return items, nil
 }
 
+const listPRHubInstallations = `-- name: ListPRHubInstallations :many
+SELECT DISTINCT installation_id FROM github_installation
+ORDER BY installation_id
+`
+
+// Every installation bound to at least one workspace, for the periodic sweep.
+func (q *Queries) ListPRHubInstallations(ctx context.Context) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listPRHubInstallations)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var installation_id int64
+		if err := rows.Scan(&installation_id); err != nil {
+			return nil, err
+		}
+		items = append(items, installation_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPRHubOpenNumbersForRepo = `-- name: ListPRHubOpenNumbersForRepo :many
 SELECT number FROM pr_hub_pull_request
 WHERE workspace_id = $1
@@ -511,6 +537,7 @@ WHERE workspace_id = $1
   AND repo_owner = $2
   AND repo_name = $3
   AND number = ANY($4::int[])
+  AND state IN ('open', 'draft')
 `
 
 type MarkPRHubPullRequestsGoneParams struct {
@@ -726,8 +753,8 @@ const upsertPRHubSyncState = `-- name: UpsertPRHubSyncState :exec
 INSERT INTO pr_hub_sync_state (installation_id, last_full_sync_at, backfilled_at)
 VALUES ($1, $2, $3)
 ON CONFLICT (installation_id) DO UPDATE SET
-    last_full_sync_at = EXCLUDED.last_full_sync_at,
-    backfilled_at = EXCLUDED.backfilled_at
+    last_full_sync_at = COALESCE(EXCLUDED.last_full_sync_at, pr_hub_sync_state.last_full_sync_at),
+    backfilled_at = COALESCE(EXCLUDED.backfilled_at, pr_hub_sync_state.backfilled_at)
 `
 
 type UpsertPRHubSyncStateParams struct {
