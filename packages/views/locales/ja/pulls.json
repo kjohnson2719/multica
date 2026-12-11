@@ -13,5 +13,26 @@
     "opened_by_agents": "エージェントが作成",
     "no_linked_issue": "リンクされたタスクなし",
     "quiet": "3日以上動きなし"
+  },
+  "panel": {
+    "refresh": "更新",
+    "connect": "GitHub を接続",
+    "new_view": "現在のフィルターをビューとして保存",
+    "view_name": "ビュー名",
+    "view_actions": "{{name}} の操作",
+    "rename": "名前を変更",
+    "delete": "削除",
+    "repo_actions": "{{name}} の操作",
+    "hide_repo": "全員に対してリポジトリを非表示",
+    "show_all": "{{count}} 件すべて表示",
+    "show_fewer": "表示を減らす",
+    "hidden_repos": "非表示のリポジトリ（{{count}}）",
+    "unhide": "再表示",
+    "toast_refresh_failed": "プルリクエストを更新できませんでした",
+    "toast_save_failed": "ビューを保存できませんでした",
+    "toast_rename_failed": "ビュー名を変更できませんでした",
+    "toast_delete_failed": "ビューを削除できませんでした",
+    "toast_hide_failed": "リポジトリを非表示にできませんでした",
+    "toast_unhide_failed": "リポジトリを再表示できませんでした"
   }
 }

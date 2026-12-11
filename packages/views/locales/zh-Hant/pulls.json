@@ -13,5 +13,26 @@
     "opened_by_agents": "由 AI 代理建立",
     "no_linked_issue": "無關聯任務",
     "quiet": "3 天以上無動靜"
+  },
+  "panel": {
+    "refresh": "重新整理",
+    "connect": "連結 GitHub",
+    "new_view": "將目前篩選儲存為檢視",
+    "view_name": "檢視名稱",
+    "view_actions": "{{name}} 的操作",
+    "rename": "重新命名",
+    "delete": "刪除",
+    "repo_actions": "{{name}} 的操作",
+    "hide_repo": "對所有人隱藏儲存庫",
+    "show_all": "顯示全部 {{count}} 個",
+    "show_fewer": "收合",
+    "hidden_repos": "已隱藏的儲存庫（{{count}}）",
+    "unhide": "取消隱藏",
+    "toast_refresh_failed": "無法重新整理拉取請求",
+    "toast_save_failed": "無法儲存檢視",
+    "toast_rename_failed": "無法重新命名檢視",
+    "toast_delete_failed": "無法刪除檢視",
+    "toast_hide_failed": "無法隱藏儲存庫",
+    "toast_unhide_failed": "無法取消隱藏儲存庫"
   }
 }

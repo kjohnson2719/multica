@@ -13,5 +13,26 @@
     "opened_by_agents": "由智能体创建",
     "no_linked_issue": "无关联任务",
     "quiet": "3 天以上无动静"
+  },
+  "panel": {
+    "refresh": "刷新",
+    "connect": "连接 GitHub",
+    "new_view": "将当前筛选保存为视图",
+    "view_name": "视图名称",
+    "view_actions": "{{name}} 的操作",
+    "rename": "重命名",
+    "delete": "删除",
+    "repo_actions": "{{name}} 的操作",
+    "hide_repo": "对所有人隐藏仓库",
+    "show_all": "显示全部 {{count}} 个",
+    "show_fewer": "收起",
+    "hidden_repos": "已隐藏的仓库（{{count}}）",
+    "unhide": "取消隐藏",
+    "toast_refresh_failed": "无法刷新拉取请求",
+    "toast_save_failed": "无法保存视图",
+    "toast_rename_failed": "无法重命名视图",
+    "toast_delete_failed": "无法删除视图",
+    "toast_hide_failed": "无法隐藏仓库",
+    "toast_unhide_failed": "无法取消隐藏仓库"
   }
 }

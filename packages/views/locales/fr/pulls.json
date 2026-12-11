@@ -13,5 +13,26 @@
     "opened_by_agents": "Ouvertes par des agents",
     "no_linked_issue": "Sans tâche liée",
     "quiet": "Inactives depuis 3 jours ou plus"
+  },
+  "panel": {
+    "refresh": "Actualiser",
+    "connect": "Connecter GitHub",
+    "new_view": "Enregistrer les filtres actuels comme vue",
+    "view_name": "Nom de la vue",
+    "view_actions": "Actions pour {{name}}",
+    "rename": "Renommer",
+    "delete": "Supprimer",
+    "repo_actions": "Actions pour {{name}}",
+    "hide_repo": "Masquer le dépôt pour tous",
+    "show_all": "Tout afficher ({{count}})",
+    "show_fewer": "Afficher moins",
+    "hidden_repos": "Dépôts masqués ({{count}})",
+    "unhide": "Afficher",
+    "toast_refresh_failed": "Impossible d'actualiser les pull requests",
+    "toast_save_failed": "Impossible d'enregistrer la vue",
+    "toast_rename_failed": "Impossible de renommer la vue",
+    "toast_delete_failed": "Impossible de supprimer la vue",
+    "toast_hide_failed": "Impossible de masquer le dépôt",
+    "toast_unhide_failed": "Impossible d'afficher à nouveau le dépôt"
   }
 }

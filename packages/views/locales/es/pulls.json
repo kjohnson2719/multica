@@ -13,5 +13,26 @@
     "opened_by_agents": "Abiertos por agentes",
     "no_linked_issue": "Sin tarea vinculada",
     "quiet": "Sin actividad en 3+ días"
+  },
+  "panel": {
+    "refresh": "Actualizar",
+    "connect": "Conectar GitHub",
+    "new_view": "Guardar los filtros actuales como vista",
+    "view_name": "Nombre de la vista",
+    "view_actions": "Acciones de {{name}}",
+    "rename": "Renombrar",
+    "delete": "Eliminar",
+    "repo_actions": "Acciones de {{name}}",
+    "hide_repo": "Ocultar repo para todos",
+    "show_all": "Mostrar los {{count}}",
+    "show_fewer": "Mostrar menos",
+    "hidden_repos": "Repos ocultos ({{count}})",
+    "unhide": "Mostrar",
+    "toast_refresh_failed": "No se pudieron actualizar los pull requests",
+    "toast_save_failed": "No se pudo guardar la vista",
+    "toast_rename_failed": "No se pudo renombrar la vista",
+    "toast_delete_failed": "No se pudo eliminar la vista",
+    "toast_hide_failed": "No se pudo ocultar el repo",
+    "toast_unhide_failed": "No se pudo volver a mostrar el repo"
   }
 }

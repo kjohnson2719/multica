@@ -13,5 +13,26 @@
     "opened_by_agents": "에이전트가 연 PR",
     "no_linked_issue": "연결된 태스크 없음",
     "quiet": "3일 이상 조용함"
+  },
+  "panel": {
+    "refresh": "새로고침",
+    "connect": "GitHub 연결",
+    "new_view": "현재 필터를 뷰로 저장",
+    "view_name": "뷰 이름",
+    "view_actions": "{{name}} 작업",
+    "rename": "이름 바꾸기",
+    "delete": "삭제",
+    "repo_actions": "{{name}} 작업",
+    "hide_repo": "모두에게 저장소 숨기기",
+    "show_all": "{{count}}개 모두 보기",
+    "show_fewer": "간략히 보기",
+    "hidden_repos": "숨긴 저장소 ({{count}})",
+    "unhide": "숨김 해제",
+    "toast_refresh_failed": "풀 리퀘스트를 새로고침하지 못했습니다",
+    "toast_save_failed": "뷰를 저장하지 못했습니다",
+    "toast_rename_failed": "뷰 이름을 바꾸지 못했습니다",
+    "toast_delete_failed": "뷰를 삭제하지 못했습니다",
+    "toast_hide_failed": "저장소를 숨기지 못했습니다",
+    "toast_unhide_failed": "저장소 숨김을 해제하지 못했습니다"
   }
 }

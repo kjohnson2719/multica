@@ -13,5 +13,26 @@
     "opened_by_agents": "Opened by agents",
     "no_linked_issue": "No linked issue",
     "quiet": "Quiet for 3+ days"
+  },
+  "panel": {
+    "refresh": "Refresh",
+    "connect": "Connect GitHub",
+    "new_view": "Save current filters as a view",
+    "view_name": "View name",
+    "view_actions": "Actions for {{name}}",
+    "rename": "Rename",
+    "delete": "Delete",
+    "repo_actions": "Actions for {{name}}",
+    "hide_repo": "Hide repo for everyone",
+    "show_all": "Show all {{count}}",
+    "show_fewer": "Show fewer",
+    "hidden_repos": "Hidden repos ({{count}})",
+    "unhide": "Unhide",
+    "toast_refresh_failed": "Could not refresh pull requests",
+    "toast_save_failed": "Could not save the view",
+    "toast_rename_failed": "Could not rename the view",
+    "toast_delete_failed": "Could not delete the view",
+    "toast_hide_failed": "Could not hide the repo",
+    "toast_unhide_failed": "Could not unhide the repo"
   }
 }
