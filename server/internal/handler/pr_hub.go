@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -19,7 +20,11 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/featureflags"
+	"github.com/multica-ai/multica/server/internal/issueworkflow"
+	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/prhub"
+	"github.com/multica-ai/multica/server/internal/projectaccess"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -109,7 +114,6 @@ type PRHubListResponse struct {
 
 // workspaceRepoSet returns the workspace's registered repos as lowercase
 // "owner/name" keys. Entries that are not GitHub URLs are skipped.
-// Used by the hand-off endpoint (Task 10); do not remove as dead code.
 func (h *Handler) workspaceRepoSet(ctx context.Context, wsID pgtype.UUID) (map[string]bool, error) {
 	ws, err := h.Queries.GetWorkspace(ctx, wsID)
 	if err != nil {
@@ -785,4 +789,391 @@ const prHubMaxBodyBytes = 64 << 10
 // decodePRHubBody decodes a size-capped JSON request body into dst.
 func decodePRHubBody(w http.ResponseWriter, r *http.Request, dst any) error {
 	return json.NewDecoder(http.MaxBytesReader(w, r.Body, prHubMaxBodyBytes)).Decode(dst)
+}
+
+// ── Link, create issue and hand off ─────────────────────────────────────────
+
+// loadPRHubPullRequest resolves {owner}/{repo}/{number} to the caller
+// workspace's hub row. Owner and repo match case-insensitively.
+func (h *Handler) loadPRHubPullRequest(w http.ResponseWriter, r *http.Request) (db.PrHubPullRequest, pgtype.UUID, bool) {
+	wsUUID, ok := parseUUIDOrBadRequest(w, h.resolveWorkspaceID(r), "workspace_id")
+	if !ok {
+		return db.PrHubPullRequest{}, pgtype.UUID{}, false
+	}
+	number, err := strconv.ParseInt(chi.URLParam(r, "number"), 10, 32)
+	if err != nil || number <= 0 {
+		writeError(w, http.StatusBadRequest, "number must be a positive integer")
+		return db.PrHubPullRequest{}, pgtype.UUID{}, false
+	}
+	pr, err := h.Queries.GetPRHubPullRequest(r.Context(), db.GetPRHubPullRequestParams{
+		WorkspaceID: wsUUID,
+		RepoOwner:   chi.URLParam(r, "owner"),
+		RepoName:    chi.URLParam(r, "repo"),
+		Number:      int32(number),
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "pull request not found")
+		} else {
+			slog.Warn("pr hub action failed", "step", "pull request", "err", err.Error())
+			writeError(w, http.StatusInternalServerError, "failed to load pull request")
+		}
+		return db.PrHubPullRequest{}, pgtype.UUID{}, false
+	}
+	return pr, wsUUID, true
+}
+
+// ensureMirrorPullRequest returns the workspace's github_pull_request row for
+// a hub pull request, creating it from hub data when the GitHub webhooks have
+// not mirrored it yet. Issues link to that row, so linking works for any PR
+// the hub shows.
+func (h *Handler) ensureMirrorPullRequest(ctx context.Context, wsID pgtype.UUID, pr db.PrHubPullRequest) (db.GithubPullRequest, error) {
+	key := db.GetGitHubPullRequestParams{
+		WorkspaceID: wsID, RepoOwner: pr.RepoOwner, RepoName: pr.RepoName, PrNumber: pr.Number,
+	}
+	existing, err := h.Queries.GetGitHubPullRequest(ctx, key)
+	if err == nil || !errors.Is(err, pgx.ErrNoRows) {
+		return existing, err
+	}
+	// The mirror's PR times are required; a hub row GitHub reported none for
+	// falls back to when the hub last synced it.
+	createdAt, updatedAt := pr.GhCreatedAt, pr.GhUpdatedAt
+	if !createdAt.Valid {
+		createdAt = pr.SyncedAt
+	}
+	if !updatedAt.Valid {
+		updatedAt = pr.SyncedAt
+	}
+	row, err := h.Queries.UpsertGitHubPullRequest(ctx, db.UpsertGitHubPullRequestParams{
+		WorkspaceID:    wsID,
+		InstallationID: pr.InstallationID,
+		RepoOwner:      pr.RepoOwner,
+		RepoName:       pr.RepoName,
+		PrNumber:       pr.Number,
+		Title:          pr.Title,
+		State:          pr.State,
+		HtmlUrl:        pr.Url,
+		PrCreatedAt:    createdAt,
+		PrUpdatedAt:    updatedAt,
+		HeadSha:        pr.HeadSha.String,
+		Additions:      pr.Additions,
+		Deletions:      pr.Deletions,
+		ChangedFiles:   pr.ChangedFiles,
+		Branch:         pr.HeadRef,
+		AuthorLogin:    pr.AuthorLogin,
+		MergedAt:       pr.MergedAt,
+		ClosedAt:       pr.ClosedAt,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		// A webhook mirrored a newer version between the read and the
+		// upsert, so the upsert left it alone. Use that row.
+		return h.Queries.GetGitHubPullRequest(ctx, key)
+	}
+	return row, err
+}
+
+// linkPRHubIssue links an issue to a mirrored pull request the way a member's
+// manual link does (LinkIssuePullRequest), then tells the hub to refetch.
+func (h *Handler) linkPRHubIssue(r *http.Request, userID string, issue db.Issue, mirror db.GithubPullRequest) error {
+	ctx := r.Context()
+	workspaceID := uuidToString(issue.WorkspaceID)
+	actorType, actorID := h.resolveActor(r, userID, workspaceID)
+	rows, err := h.Queries.LinkIssueToPullRequestManually(ctx, db.LinkIssueToPullRequestManuallyParams{
+		IssueID: issue.ID, PullRequestID: mirror.ID, LinkedByID: optionalActorUUID(actorID),
+	})
+	if err == nil {
+		err = h.Queries.DeletePullRequestExclusion(ctx, db.DeletePullRequestExclusionParams{IssueID: issue.ID, PullRequestID: mirror.ID})
+	}
+	if err != nil {
+		return err
+	}
+	if rows > 0 {
+		pr := linkedPR{
+			ID: mirror.ID, Provider: "github", Number: mirror.PrNumber,
+			RepoOwner: mirror.RepoOwner, RepoName: mirror.RepoName, URL: mirror.HtmlUrl, github: true,
+		}
+		h.recordIssueActivity(ctx, issue.WorkspaceID, issue.ID, actorType, actorID, "pr_linked", pr.activityDetails())
+		h.maybeAutoCompleteIssue(ctx, issue.WorkspaceID, issue.ID, nil)
+	}
+	h.publishIssuePullRequestsChanged(workspaceID, issue.ID)
+	h.publishPRHubChanged(ctx, issue.WorkspaceID)
+	return nil
+}
+
+// LinkPullRequestIssue (POST /api/pull-requests/{owner}/{repo}/{number}/issues)
+// links an existing issue to a hub pull request. Linking a linked pair again
+// succeeds without change.
+func (h *Handler) LinkPullRequestIssue(w http.ResponseWriter, r *http.Request) {
+	userID, ok := requireUserID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		IssueID string `json:"issue_id"`
+	}
+	if err := decodePRHubBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if _, ok := parseUUIDOrBadRequest(w, req.IssueID, "issue_id"); !ok {
+		return
+	}
+	pr, wsUUID, ok := h.loadPRHubPullRequest(w, r)
+	if !ok {
+		return
+	}
+	issue, ok := h.loadIssueForUser(w, r, req.IssueID)
+	if !ok {
+		return
+	}
+	mirror, err := h.ensureMirrorPullRequest(r.Context(), wsUUID, pr)
+	if err == nil {
+		err = h.linkPRHubIssue(r, userID, issue, mirror)
+	}
+	if err != nil {
+		slog.Warn("pr hub link failed", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to link pull request")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"issue_id":        uuidToString(issue.ID),
+		"pull_request_id": uuidToString(mirror.ID),
+	})
+}
+
+// createPRHubIssue creates a Todo issue outside any project, as the issue
+// create endpoint does, and returns it in that endpoint's response shape. An
+// agent assignee gets its run enqueued by the service.
+func (h *Handler) createPRHubIssue(w http.ResponseWriter, r *http.Request, wsUUID pgtype.UUID, userID, title, description string, assigneeType pgtype.Text, assigneeID pgtype.UUID) (service.IssueCreateResult, IssueResponse, bool) {
+	ctx := r.Context()
+	status, ok := h.resolveIssueStatusKey(w, r, wsUUID, "todo")
+	if !ok {
+		return service.IssueCreateResult{}, IssueResponse{}, false
+	}
+	outside, err := issueworkflow.OutsideProject(ctx, h.Queries, wsUUID)
+	if err != nil {
+		slog.Warn("pr hub create issue failed", "step", "workflow", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to resolve project workflow")
+		return service.IssueCreateResult{}, IssueResponse{}, false
+	}
+	if err := issueworkflow.CheckStatusOutsideProject(outside, status); err != nil {
+		writeIssueWorkflowError(w, err)
+		return service.IssueCreateResult{}, IssueResponse{}, false
+	}
+
+	creatorType, creatorID := h.resolveActor(r, userID, uuidToString(wsUUID))
+	prefix := h.getIssuePrefix(ctx, wsUUID)
+	fillCreated := h.newStatusCategoryFiller(ctx, wsUUID, projectaccess.Hidden{}, nil)
+	analyticsAgentID := ""
+	if assigneeType.String == "agent" {
+		analyticsAgentID = uuidToString(assigneeID)
+	}
+	res, err := h.IssueService.Create(ctx, service.IssueCreateParams{
+		WorkspaceID:  wsUUID,
+		Title:        title,
+		Description:  strToText(description),
+		Status:       status,
+		Priority:     "none",
+		AssigneeType: assigneeType,
+		AssigneeID:   assigneeID,
+		CreatorType:  creatorType,
+		CreatorID:    parseUUID(creatorID),
+	}, service.IssueCreateOpts{
+		ActorID:          creatorID,
+		AnalyticsAgentID: analyticsAgentID,
+		Platform:         func() string { p, _, _ := middleware.ClientMetadataFromContext(ctx); return p }(),
+		BroadcastPayload: func(issue db.Issue, _ []db.Attachment, labels []db.IssueLabel) map[string]any {
+			payload := issueToResponse(issue, prefix)
+			fillCreated(&payload)
+			labelResponses := labelsToResponse(labels)
+			payload.Labels = &labelResponses
+			return map[string]any{"issue": publicBlockerResponse(payload)}
+		},
+	})
+	switch {
+	case writeIfFieldTooLong(w, err):
+	case errors.Is(err, service.ErrActiveDuplicate):
+		existing := issueToResponse(*res.DuplicateIssue, prefix)
+		h.fillStatusCategory(ctx, wsUUID, projectaccess.Hidden{}, &existing)
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"code":  "active_duplicate_issue",
+			"error": duplicateIssueMessage(existing),
+			"issue": existing,
+		})
+	case errors.Is(err, service.ErrIssueStatusUnavailable):
+		writeError(w, http.StatusConflict,
+			"the target status was archived while this request was in flight; reload the status list and retry")
+	case writeIssueNumberCollision(w, err):
+	case err != nil:
+		slog.Warn("pr hub create issue failed", "step", "create", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to create issue")
+	default:
+		resp := issueToResponse(res.Issue, prefix)
+		fillCreated(&resp)
+		labelResponses := labelsToResponse(res.Labels)
+		resp.Labels = &labelResponses
+		return res, resp, true
+	}
+	return service.IssueCreateResult{}, IssueResponse{}, false
+}
+
+// CreateIssueFromPullRequest (POST /api/pull-requests/{owner}/{repo}/{number}/issue)
+// creates an unassigned Todo issue titled after the pull request, with its URL
+// as the description, and links it.
+func (h *Handler) CreateIssueFromPullRequest(w http.ResponseWriter, r *http.Request) {
+	userID, ok := requireUserID(w, r)
+	if !ok {
+		return
+	}
+	pr, wsUUID, ok := h.loadPRHubPullRequest(w, r)
+	if !ok {
+		return
+	}
+	mirror, err := h.ensureMirrorPullRequest(r.Context(), wsUUID, pr)
+	if err != nil {
+		slog.Warn("pr hub create issue failed", "step", "mirror", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to create issue")
+		return
+	}
+	res, resp, ok := h.createPRHubIssue(w, r, wsUUID, userID, pr.Title, pr.Url, pgtype.Text{}, pgtype.UUID{})
+	if !ok {
+		return
+	}
+	if err := h.linkPRHubIssue(r, userID, res.Issue, mirror); err != nil {
+		slog.Warn("pr hub create issue failed", "step", "link", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "issue created but linking the pull request failed")
+		return
+	}
+	writeJSON(w, http.StatusCreated, resp)
+}
+
+// prHubHandoffTitles holds the issue title of each hand-off kind, filled with
+// the repo and the PR number.
+var prHubHandoffTitles = map[string]string{
+	"fix_checks":        "Fix failing checks on %s #%d",
+	"address_review":    "Address review comments on %s #%d",
+	"resolve_conflicts": "Resolve merge conflicts on %s #%d",
+	"first_review":      "First-pass review of %s #%d",
+}
+
+// prHubHandoffText builds the title and Markdown description of a hand-off
+// issue. kind must be a key of prHubHandoffTitles.
+func prHubHandoffText(kind string, pr db.PrHubPullRequest) (string, string) {
+	repo := pr.RepoOwner + "/" + pr.RepoName
+	lines := []string{pr.Url, "Head branch: " + pr.HeadRef.String}
+	switch kind {
+	case "fix_checks":
+		// Only the rollup is stored, not which checks failed.
+		lines = append(lines, "Checks: failing")
+	case "address_review":
+		if logins := prHubChangesRequestedBy(pr.Reviews); len(logins) > 0 {
+			lines = append(lines, "Changes requested by: @"+strings.Join(logins, ", @"))
+		}
+	}
+	if kind == "first_review" {
+		lines = append(lines, "Review the PR and leave comments on GitHub. Do not push commits.")
+	} else {
+		lines = append(lines, fmt.Sprintf("Check out this PR with `gh pr checkout %d -R %s` and push your fixes to its existing branch. Do not open a new pull request.", pr.Number, repo))
+	}
+	return fmt.Sprintf(prHubHandoffTitles[kind], repo, pr.Number), strings.Join(lines, "\n\n")
+}
+
+// prHubChangesRequestedBy returns, sorted, the reviewers whose latest review
+// in the stored reviews JSON requests changes.
+func prHubChangesRequestedBy(raw []byte) []string {
+	var reviews []prhub.Review
+	if json.Unmarshal(raw, &reviews) != nil {
+		return nil
+	}
+	latest := map[string]prhub.Review{}
+	for _, rv := range reviews {
+		if prev, seen := latest[rv.Login]; !seen || rv.SubmittedAt.After(prev.SubmittedAt) {
+			latest[rv.Login] = rv
+		}
+	}
+	var logins []string
+	for login, rv := range latest {
+		if login != "" && rv.State == "CHANGES_REQUESTED" {
+			logins = append(logins, login)
+		}
+	}
+	slices.Sort(logins)
+	return logins
+}
+
+// HandOffPullRequest (POST /api/pull-requests/{owner}/{repo}/{number}/handoff)
+// creates a Todo issue assigned to an agent that tells it what to do on the
+// pull request, links the issue, and returns it with the agent's queued task.
+func (h *Handler) HandOffPullRequest(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	userID, ok := requireUserID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Kind    string `json:"kind"`
+		AgentID string `json:"agent_id"`
+	}
+	if err := decodePRHubBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if _, known := prHubHandoffTitles[req.Kind]; !known {
+		writeError(w, http.StatusBadRequest, "kind must be fix_checks, address_review, resolve_conflicts or first_review")
+		return
+	}
+	agentUUID, ok := parseUUIDOrBadRequest(w, req.AgentID, "agent_id")
+	if !ok {
+		return
+	}
+	pr, wsUUID, ok := h.loadPRHubPullRequest(w, r)
+	if !ok {
+		return
+	}
+	agent, err := h.Queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: agentUUID, WorkspaceID: wsUUID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		slog.Warn("pr hub handoff failed", "step", "agent", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to load agent")
+		return
+	}
+	if err != nil || agent.Kind != "user" {
+		writeError(w, http.StatusNotFound, "agent not found")
+		return
+	}
+	repos, err := h.workspaceRepoSet(ctx, wsUUID)
+	if err != nil {
+		slog.Warn("pr hub handoff failed", "step", "repos", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to load workspace repos")
+		return
+	}
+	if !repos[strings.ToLower(pr.RepoOwner+"/"+pr.RepoName)] {
+		writeErrorCode(w, http.StatusConflict, "repo_not_in_workspace", "add this repository to the workspace before handing the pull request to an agent")
+		return
+	}
+	assigneeType := pgtype.Text{String: "agent", Valid: true}
+	if status, msg := h.validateAssigneePair(ctx, r, uuidToString(wsUUID), assigneeType, agent.ID); status != 0 {
+		writeError(w, status, msg)
+		return
+	}
+
+	mirror, err := h.ensureMirrorPullRequest(ctx, wsUUID, pr)
+	if err != nil {
+		slog.Warn("pr hub handoff failed", "step", "mirror", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to hand off pull request")
+		return
+	}
+	title, description := prHubHandoffText(req.Kind, pr)
+	res, resp, ok := h.createPRHubIssue(w, r, wsUUID, userID, title, description, assigneeType, agent.ID)
+	if !ok {
+		return
+	}
+	if err := h.linkPRHubIssue(r, userID, res.Issue, mirror); err != nil {
+		slog.Warn("pr hub handoff failed", "step", "link", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "issue created but linking the pull request failed")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"issue":            resp,
+		"assigned_task_id": uuidToPtr(res.AssignedTaskID),
+	})
 }

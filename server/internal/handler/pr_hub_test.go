@@ -17,12 +17,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/prhub"
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 func TestRequirePRHubReturns404WhenOff(t *testing.T) {
@@ -474,8 +476,14 @@ func prHubCall(h http.HandlerFunc, method, path, ws, userID string, body any, pa
 	req := newRequest(method, path, body)
 	req.Header.Set("X-Workspace-ID", ws)
 	req.Header.Set("X-User-ID", userID)
-	for k, v := range params {
-		req = withURLParam(req, k, v)
+	if len(params) > 0 {
+		// One route context holding every param: withURLParam replaces the
+		// context on each call, so it keeps only the last.
+		rctx := chi.NewRouteContext()
+		for k, v := range params {
+			rctx.URLParams.Add(k, v)
+		}
+		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 	}
 	rec := httptest.NewRecorder()
 	h(rec, req)
@@ -785,5 +793,331 @@ func TestPRHubWriteBodiesAreSizeCapped(t *testing.T) {
 		map[string]any{"name": "Renamed", "pad": pad}, view)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("oversized PATCH view: %d, want 400", rec.Code)
+	}
+}
+
+// ── Link, create issue and hand off ─────────────────────────────────────────
+
+// newPRHubActionFixture is a hub fixture whose default test user owns the
+// workspace, with acme/api #12 synced into the hub.
+func newPRHubActionFixture(t *testing.T) *prHubFixture {
+	t.Helper()
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	p.f.Member(t, p.ws, testUserID, "owner")
+	p.seedPR(t, "acme/api", 12, "open", "feature/fix-login", "octocat", time.Hour)
+	return p
+}
+
+// prAction posts to /api/pull-requests/{owner}/{repo}/{number}/<suffix>.
+func (p *prHubFixture) prAction(h http.HandlerFunc, owner, repo, number, suffix string, body any) *httptest.ResponseRecorder {
+	path := "/api/pull-requests/" + owner + "/" + repo + "/" + number + "/" + suffix
+	return prHubCall(h, http.MethodPost, path, p.ws, testUserID, body,
+		map[string]string{"owner": owner, "repo": repo, "number": number})
+}
+
+// mirrorRows returns the ids of the workspace's github_pull_request rows for
+// acme/api #number.
+func (p *prHubFixture) mirrorRows(t *testing.T, number int) []string {
+	t.Helper()
+	rows, err := testPool.Query(context.Background(), `SELECT id FROM github_pull_request
+		WHERE workspace_id = $1 AND repo_owner = 'acme' AND repo_name = 'api' AND pr_number = $2`, p.ws, number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+func (p *prHubFixture) linked(t *testing.T, issueID, prID string) bool {
+	t.Helper()
+	return p.f.Count(t, `SELECT count(*) FROM issue_pull_request WHERE issue_id = $1 AND pull_request_id = $2`, issueID, prID) == 1
+}
+
+func (p *prHubFixture) issueCount(t *testing.T) int {
+	t.Helper()
+	return p.f.Count(t, `SELECT count(*) FROM issue WHERE workspace_id = $1`, p.ws)
+}
+
+func (p *prHubFixture) agent(t *testing.T) string {
+	t.Helper()
+	return p.f.Agent(t, "Atlas", p.f.Runtime(t, "hub runtime"))
+}
+
+func decodePRHubJSON(t *testing.T, rec *httptest.ResponseRecorder, dst any) {
+	t.Helper()
+	if err := json.NewDecoder(rec.Body).Decode(dst); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+}
+
+func TestLinkCreatesMirrorRowWhenMissing(t *testing.T) {
+	p := newPRHubActionFixture(t)
+	issue := p.f.Issue(t, "Login bug")
+	if ids := p.mirrorRows(t, 12); len(ids) != 0 {
+		t.Fatalf("precondition: mirror rows %v", ids)
+	}
+
+	// Owner and repo match the hub row case-insensitively.
+	rec := p.prAction(testHandler.LinkPullRequestIssue, "Acme", "API", "12", "issues", map[string]string{"issue_id": issue})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("link: %d %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]string
+	decodePRHubJSON(t, rec, &body)
+
+	ids := p.mirrorRows(t, 12)
+	if len(ids) != 1 {
+		t.Fatalf("mirror rows = %v, want one", ids)
+	}
+	if body["issue_id"] != issue || body["pull_request_id"] != ids[0] {
+		t.Fatalf("body = %v, want issue %s and pull request %s", body, issue, ids[0])
+	}
+	var state, branch, url string
+	var installation int64
+	p.f.QueryRow(t, `SELECT state, branch, html_url, installation_id FROM github_pull_request WHERE id = $1`, ids[0]).
+		Scan(&state, &branch, &url, &installation)
+	if state != "open" || branch != "feature/fix-login" || url != "https://github.com/acme/api/pull/12" || installation != 1 {
+		t.Fatalf("mirror row = state %q branch %q url %q installation %d", state, branch, url, installation)
+	}
+	if !p.linked(t, issue, ids[0]) {
+		t.Fatal("issue_pull_request link missing")
+	}
+	var linkedBy string
+	p.f.QueryRow(t, `SELECT linked_by_type FROM issue_pull_request WHERE issue_id = $1`, issue).Scan(&linkedBy)
+	if linkedBy != "member" {
+		t.Fatalf("linked_by_type = %q, want member", linkedBy)
+	}
+}
+
+func TestLinkUsesExistingMirrorRow(t *testing.T) {
+	p := newPRHubActionFixture(t)
+	issue := p.f.Issue(t, "Login bug")
+	var existing string
+	p.f.QueryRow(t, `INSERT INTO github_pull_request
+		(workspace_id, installation_id, repo_owner, repo_name, pr_number, title, state, html_url, pr_created_at, pr_updated_at)
+		VALUES ($1, 1, 'acme', 'api', 12, 'PR', 'open', 'https://github.com/acme/api/pull/12', now(), now())
+		RETURNING id`, p.ws).Scan(&existing)
+
+	// Linking the same pair twice is idempotent.
+	for i := 1; i <= 2; i++ {
+		rec := p.prAction(testHandler.LinkPullRequestIssue, "acme", "api", "12", "issues", map[string]string{"issue_id": issue})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("link #%d: %d %s", i, rec.Code, rec.Body.String())
+		}
+		var body map[string]string
+		decodePRHubJSON(t, rec, &body)
+		if body["pull_request_id"] != existing {
+			t.Fatalf("link #%d pull_request_id = %s, want existing %s", i, body["pull_request_id"], existing)
+		}
+	}
+	if ids := p.mirrorRows(t, 12); !slices.Equal(ids, []string{existing}) {
+		t.Fatalf("mirror rows = %v, want only %s", ids, existing)
+	}
+	if !p.linked(t, issue, existing) {
+		t.Fatal("issue_pull_request link missing")
+	}
+}
+
+func TestLinkRejectsBadInput(t *testing.T) {
+	p := newPRHubActionFixture(t)
+	issue := p.f.Issue(t, "Login bug")
+	other := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	foreignIssue := other.f.Issue(t, "Elsewhere")
+
+	cases := []struct {
+		name, number string
+		body         any
+		want         int
+	}{
+		{"number not a number", "abc", map[string]string{"issue_id": issue}, http.StatusBadRequest},
+		{"number not positive", "0", map[string]string{"issue_id": issue}, http.StatusBadRequest},
+		{"pull request not in hub", "99", map[string]string{"issue_id": issue}, http.StatusNotFound},
+		{"issue id not a uuid", "12", map[string]string{"issue_id": "nope"}, http.StatusBadRequest},
+		{"issue from another workspace", "12", map[string]string{"issue_id": foreignIssue}, http.StatusNotFound},
+	}
+	for _, tc := range cases {
+		rec := p.prAction(testHandler.LinkPullRequestIssue, "acme", "api", tc.number, "issues", tc.body)
+		if rec.Code != tc.want {
+			t.Errorf("%s: %d, want %d (%s)", tc.name, rec.Code, tc.want, rec.Body.String())
+		}
+	}
+	if ids := p.mirrorRows(t, 12); len(ids) != 0 {
+		t.Fatalf("rejected links wrote mirror rows %v", ids)
+	}
+}
+
+func TestCreateIssueFromPullRequest(t *testing.T) {
+	p := newPRHubActionFixture(t)
+	rec := p.prAction(testHandler.CreateIssueFromPullRequest, "acme", "api", "12", "issue", map[string]any{})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
+	}
+	var issue IssueResponse
+	decodePRHubJSON(t, rec, &issue)
+	if issue.Title != "PR acme/api#12" || issue.Description == nil || *issue.Description != "https://github.com/acme/api/pull/12" {
+		t.Fatalf("issue title %q description %v", issue.Title, issue.Description)
+	}
+	if issue.Status != "todo" || issue.AssigneeID != nil || issue.AssigneeType != nil {
+		t.Fatalf("issue status %q assignee %v/%v, want todo and unassigned", issue.Status, issue.AssigneeType, issue.AssigneeID)
+	}
+	ids := p.mirrorRows(t, 12)
+	if len(ids) != 1 || !p.linked(t, issue.ID, ids[0]) {
+		t.Fatalf("issue %s not linked to mirror rows %v", issue.ID, ids)
+	}
+}
+
+func TestHandoffCreatesAssignedTodoIssue(t *testing.T) {
+	p := newPRHubActionFixture(t)
+	agentID := p.agent(t)
+
+	rec := p.prAction(testHandler.HandOffPullRequest, "acme", "api", "12", "handoff",
+		map[string]string{"kind": "fix_checks", "agent_id": agentID})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("handoff: %d %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Issue          IssueResponse `json:"issue"`
+		AssignedTaskID *string       `json:"assigned_task_id"`
+	}
+	decodePRHubJSON(t, rec, &body)
+	issue := body.Issue
+	if issue.Title != "Fix failing checks on acme/api #12" {
+		t.Fatalf("title = %q", issue.Title)
+	}
+	if issue.Description == nil {
+		t.Fatal("description is null")
+	}
+	for _, want := range []string{
+		"https://github.com/acme/api/pull/12",
+		"Head branch: feature/fix-login",
+		"Checks: failing",
+		"Check out this PR with `gh pr checkout 12 -R acme/api` and push your fixes to its existing branch. Do not open a new pull request.",
+	} {
+		if !strings.Contains(*issue.Description, want) {
+			t.Fatalf("description %q lacks %q", *issue.Description, want)
+		}
+	}
+	if issue.Status != "todo" {
+		t.Fatalf("status = %q, want todo", issue.Status)
+	}
+	if issue.AssigneeType == nil || *issue.AssigneeType != "agent" || issue.AssigneeID == nil || *issue.AssigneeID != agentID {
+		t.Fatalf("assignee = %v/%v, want agent %s", issue.AssigneeType, issue.AssigneeID, agentID)
+	}
+	if body.AssignedTaskID == nil {
+		t.Fatal("assigned_task_id is null: no task was enqueued")
+	}
+	if n := p.f.Count(t, `SELECT count(*) FROM agent_task_queue WHERE id = $1 AND issue_id = $2 AND agent_id = $3`,
+		*body.AssignedTaskID, issue.ID, agentID); n != 1 {
+		t.Fatalf("assigned task %s not queued for the issue and agent", *body.AssignedTaskID)
+	}
+	ids := p.mirrorRows(t, 12)
+	if len(ids) != 1 || !p.linked(t, issue.ID, ids[0]) {
+		t.Fatalf("issue %s not linked to mirror rows %v", issue.ID, ids)
+	}
+}
+
+func TestHandoffRejectsRepoNotInWorkspace(t *testing.T) {
+	p := newPRHubActionFixture(t)
+	p.seedPR(t, "other/lib", 3, "open", "feature/lib", "octocat", time.Hour)
+	agentID := p.agent(t)
+	before := p.issueCount(t)
+
+	rec := p.prAction(testHandler.HandOffPullRequest, "other", "lib", "3", "handoff",
+		map[string]string{"kind": "fix_checks", "agent_id": agentID})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("handoff: %d, want 409 (%s)", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	decodePRHubJSON(t, rec, &body)
+	if body["code"] != "repo_not_in_workspace" {
+		t.Fatalf("body = %v, want code repo_not_in_workspace", body)
+	}
+	if after := p.issueCount(t); after != before {
+		t.Fatalf("issues %d -> %d, want none created", before, after)
+	}
+}
+
+func TestHandoffRejectsAgentFromOtherWorkspace(t *testing.T) {
+	p := newPRHubActionFixture(t)
+	other := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	foreignAgent := other.agent(t)
+	before := p.issueCount(t)
+
+	rec := p.prAction(testHandler.HandOffPullRequest, "acme", "api", "12", "handoff",
+		map[string]string{"kind": "fix_checks", "agent_id": foreignAgent})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("handoff: %d, want 404 (%s)", rec.Code, rec.Body.String())
+	}
+	if after := p.issueCount(t); after != before {
+		t.Fatalf("issues %d -> %d, want none created", before, after)
+	}
+}
+
+func TestHandoffValidatesBody(t *testing.T) {
+	p := newPRHubActionFixture(t)
+	agentID := p.agent(t)
+	for name, body := range map[string]map[string]string{
+		"unknown kind":     {"kind": "rewrite_everything", "agent_id": agentID},
+		"agent id invalid": {"kind": "fix_checks", "agent_id": "not-a-uuid"},
+	} {
+		rec := p.prAction(testHandler.HandOffPullRequest, "acme", "api", "12", "handoff", body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d, want 400 (%s)", name, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestPRHubHandoffText(t *testing.T) {
+	pr := db.PrHubPullRequest{
+		RepoOwner: "acme", RepoName: "api", Number: 12,
+		Url:     "https://github.com/acme/api/pull/12",
+		HeadRef: pgtype.Text{String: "feature/fix-login", Valid: true},
+		Reviews: []byte(`[
+			{"login":"octocat","state":"CHANGES_REQUESTED","submitted_at":"2026-12-01T10:00:00Z"},
+			{"login":"hubot","state":"CHANGES_REQUESTED","submitted_at":"2026-12-01T09:00:00Z"},
+			{"login":"hubot","state":"APPROVED","submitted_at":"2026-12-02T09:00:00Z"},
+			{"login":"monalisa","state":"APPROVED","submitted_at":"2026-12-01T08:00:00Z"}
+		]`),
+	}
+	const fixInstruction = "Check out this PR with `gh pr checkout 12 -R acme/api` and push your fixes to its existing branch. Do not open a new pull request."
+	cases := []struct {
+		kind, title  string
+		want, absent []string
+	}{
+		{"fix_checks", "Fix failing checks on acme/api #12",
+			[]string{"Checks: failing", fixInstruction}, []string{"octocat", "Review the PR"}},
+		{"address_review", "Address review comments on acme/api #12",
+			[]string{"@octocat", fixInstruction}, []string{"hubot", "monalisa", "Checks: failing"}},
+		{"resolve_conflicts", "Resolve merge conflicts on acme/api #12",
+			[]string{fixInstruction}, []string{"Checks: failing", "octocat"}},
+		{"first_review", "First-pass review of acme/api #12",
+			[]string{"Review the PR and leave comments on GitHub. Do not push commits."}, []string{"gh pr checkout", "Checks: failing"}},
+	}
+	for _, tc := range cases {
+		title, desc := prHubHandoffText(tc.kind, pr)
+		if title != tc.title {
+			t.Errorf("%s title = %q, want %q", tc.kind, title, tc.title)
+		}
+		for _, want := range append([]string{pr.Url, "Head branch: feature/fix-login"}, tc.want...) {
+			if !strings.Contains(desc, want) {
+				t.Errorf("%s description %q lacks %q", tc.kind, desc, want)
+			}
+		}
+		for _, absent := range tc.absent {
+			if strings.Contains(desc, absent) {
+				t.Errorf("%s description %q contains %q", tc.kind, desc, absent)
+			}
+		}
 	}
 }

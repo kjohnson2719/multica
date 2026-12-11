@@ -91,9 +91,11 @@ func (q *Queries) GetPRHubNewestSync(ctx context.Context, workspaceID pgtype.UUI
 const getPRHubPullRequest = `-- name: GetPRHubPullRequest :one
 SELECT id, workspace_id, installation_id, repo_owner, repo_name, number, node_id, title, url, state, author_login, author_type, head_ref, head_sha, base_ref, additions, deletions, changed_files, review_decision, check_status, mergeable, review_requests, reviews, gh_created_at, gh_updated_at, merged_at, closed_at, first_review_at, synced_at FROM pr_hub_pull_request
 WHERE workspace_id = $1
-  AND repo_owner = $2
-  AND repo_name = $3
+  AND lower(repo_owner) = lower($2::text)
+  AND lower(repo_name) = lower($3::text)
   AND number = $4
+ORDER BY synced_at DESC
+LIMIT 1
 `
 
 type GetPRHubPullRequestParams struct {
@@ -103,6 +105,7 @@ type GetPRHubPullRequestParams struct {
 	Number      int32       `json:"number"`
 }
 
+// Owner and name match case-insensitively, as GitHub resolves them.
 func (q *Queries) GetPRHubPullRequest(ctx context.Context, arg GetPRHubPullRequestParams) (PrHubPullRequest, error) {
 	row := q.db.QueryRow(ctx, getPRHubPullRequest,
 		arg.WorkspaceID,

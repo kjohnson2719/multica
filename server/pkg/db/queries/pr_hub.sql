@@ -105,11 +105,14 @@ WHERE workspace_id = $1
   AND state IN ('open', 'draft');
 
 -- name: GetPRHubPullRequest :one
+-- Owner and name match case-insensitively, as GitHub resolves them.
 SELECT * FROM pr_hub_pull_request
-WHERE workspace_id = $1
-  AND repo_owner = $2
-  AND repo_name = $3
-  AND number = $4;
+WHERE workspace_id = sqlc.arg('workspace_id')
+  AND lower(repo_owner) = lower(sqlc.arg('repo_owner')::text)
+  AND lower(repo_name) = lower(sqlc.arg('repo_name')::text)
+  AND number = sqlc.arg('number')
+ORDER BY synced_at DESC
+LIMIT 1;
 
 -- name: PrunePRHubHistory :execrows
 DELETE FROM pr_hub_pull_request
