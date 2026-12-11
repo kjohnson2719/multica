@@ -59,6 +59,52 @@ func verifyGitHubInstallationOwnership(ctx context.Context, code string, install
 	return assertUserCanManageInstallation(ctx, client, userToken, installationID)
 }
 
+// manageableGitHubInstallations returns the App installations the user behind
+// code can manage, by the same proof a single installation bind requires.
+// ponytail: re-lists the user's installations per candidate; fine for an App
+// installed on a handful of accounts.
+func manageableGitHubInstallations(ctx context.Context, code string) ([]int64, error) {
+	clientID, clientSecret := githubAppClientID(), githubAppClientSecret()
+	if clientID == "" || clientSecret == "" {
+		return nil, errors.New("github: user authorization credentials are not configured")
+	}
+	if strings.TrimSpace(code) == "" {
+		return nil, errGitHubUserAuthorizationMissing
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: 15 * time.Second}
+	userToken, err := exchangeGitHubUserCode(ctx, client, clientID, clientSecret, code)
+	if err != nil {
+		return nil, err
+	}
+	defer revokeGitHubUserToken(client, clientID, clientSecret, userToken)
+	var ids []int64
+	for page := 1; page <= githubUserInstallationsMaxPages; page++ {
+		var body struct {
+			Installations []struct {
+				ID int64 `json:"id"`
+			} `json:"installations"`
+		}
+		path := fmt.Sprintf("/user/installations?per_page=%d&page=%d", githubUserInstallationsPageSize, page)
+		if err := getGitHubOwnershipJSON(ctx, client, path, userToken, &body); err != nil {
+			return nil, err
+		}
+		for _, inst := range body.Installations {
+			switch err := assertUserCanManageInstallation(ctx, client, userToken, inst.ID); {
+			case err == nil:
+				ids = append(ids, inst.ID)
+			case !errors.Is(err, errGitHubInstallationNotAuthorized):
+				return nil, err
+			}
+		}
+		if len(body.Installations) < githubUserInstallationsPageSize {
+			break
+		}
+	}
+	return ids, nil
+}
+
 // githubOwnershipErrorCode maps a verification failure to the `github_error`
 // code carried back to Settings, where known codes receive specific recovery
 // instructions and unknown codes fall back to a generic connection error.
