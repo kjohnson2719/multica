@@ -15,8 +15,8 @@ test("pull requests space: rail badge, views, repo scope, detail pane and insigh
   await api.markUserOnboarded();
   const installationId = Math.floor(Date.now() / 1000) * 1000 + (process.pid % 1000);
   const db = new pg.Client(process.env.DATABASE_URL);
-  await db.connect();
   try {
+    await db.connect();
     await db.query(`UPDATE "user" SET github_login = 'octocat' WHERE id = $1`, [login.user.id]);
     await db.query(
       `INSERT INTO github_installation (workspace_id, installation_id, account_login, account_type)
@@ -72,18 +72,21 @@ test("pull requests space: rail badge, views, repo scope, detail pane and insigh
     await expect(page.getByText("Add retry to the sync client").first()).toBeVisible({ timeout: 60000 });
     await expect(page.getByText("Update the landing copy").first()).toBeVisible();
     await expect(page.getByText("Tidy the config loader")).toHaveCount(0);
-    await expect(appRail(page).getByText("2", { exact: true })).toBeVisible();
+    const railItem = appRail(page).getByRole("link", { name: /Pull requests|PRs/ });
+    await expect(railItem).toBeVisible();
+    await expect(railItem.getByText("2", { exact: true })).toBeVisible();
 
     // Everyone lists all four; a repo scopes it to two and shows a header chip.
     await page.getByRole("link", { name: /^Everyone/ }).first().click();
     await expect(page).toHaveURL(/view=everyone/);
     await expect(page.getByText("Tidy the config loader").first()).toBeVisible();
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("4");
+    const rows = page.getByRole("group", { name: "Pull requests" }).getByRole("checkbox");
+    await expect(rows).toHaveCount(4);
     await page.getByRole("link", { name: /acme\/api/ }).first().click();
     await expect(page).toHaveURL(/repo=acme%2Fapi/);
     const heading = page.getByRole("heading", { level: 1 });
     await expect(heading).toContainText("Everyone");
-    await expect(heading).toContainText("2");
+    await expect(rows).toHaveCount(2);
     await expect(page.getByRole("button", { name: "Show all repos" })).toBeVisible();
     await expect(page.getByText("Update the landing copy")).toHaveCount(0);
 
@@ -101,9 +104,15 @@ test("pull requests space: rail badge, views, repo scope, detail pane and insigh
     await expect(headline.getByText("Merged this week")).toBeVisible();
     await expect(headline.getByText("Open longer than a week")).toBeVisible();
   } finally {
-    await db.query(`DELETE FROM pr_hub_pull_request WHERE workspace_id = $1`, [workspace.id]);
-    await db.query(`DELETE FROM github_installation WHERE workspace_id = $1`, [workspace.id]);
-    await db.end();
-    await api.deleteWorkspace();
+    try {
+      await db.query(`DELETE FROM pr_hub_pull_request WHERE workspace_id = $1`, [workspace.id]);
+      await db.query(`DELETE FROM github_installation WHERE workspace_id = $1`, [workspace.id]);
+    } finally {
+      try {
+        await db.end();
+      } finally {
+        await api.deleteWorkspace();
+      }
+    }
   }
 });
