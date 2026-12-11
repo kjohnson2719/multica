@@ -70,6 +70,16 @@ var runtimeConcurrencyCmd = &cobra.Command{
 	RunE: runRuntimeConcurrency,
 }
 
+var runtimePoolRoleCmd = &cobra.Command{
+	Use:   "pool-role <runtime-id> <none|team|personal>",
+	Short: "Lend this runtime's machine to pooled agents",
+	Long: "Set the pool role of the machine this runtime runs on. It applies to every runtime on that machine you own.\n\n" +
+		"team: anyone's runs of pooled agents may run here, with this machine's tool login. " +
+		"personal: only your own runs. none: leave the pool.",
+	Args: exactArgs(2),
+	RunE: runRuntimePoolRole,
+}
+
 var runtimeDeleteCmd = &cobra.Command{
 	Use:   "delete <runtime-id>",
 	Short: "Delete a runtime from the workspace",
@@ -88,6 +98,7 @@ func init() {
 	runtimeCmd.AddCommand(runtimeUpdateCmd)
 	runtimeCmd.AddCommand(runtimeRenameCmd)
 	runtimeCmd.AddCommand(runtimeConcurrencyCmd)
+	runtimeCmd.AddCommand(runtimePoolRoleCmd)
 	runtimeCmd.AddCommand(runtimeDeleteCmd)
 
 	// runtime list
@@ -111,6 +122,7 @@ func init() {
 
 	// runtime concurrency
 	runtimeConcurrencyCmd.Flags().String("output", "table", "Output format: table or json")
+	runtimePoolRoleCmd.Flags().String("output", "table", "Output format: table or json")
 
 	// runtime delete
 	runtimeDeleteCmd.Flags().Bool("cascade", false, "Unbind active agents from the runtime, cancel their runs, then delete the runtime")
@@ -363,6 +375,32 @@ func runRuntimeConcurrency(cmd *cobra.Command, args []string) error {
 	} else {
 		fmt.Fprintf(os.Stderr, "Runtime concurrency limit set to %d.\n", limit)
 	}
+	return nil
+}
+
+func runRuntimePoolRole(cmd *cobra.Command, args []string) error {
+	role := strings.ToLower(strings.TrimSpace(args[1]))
+	if role != "none" && role != "team" && role != "personal" {
+		return fmt.Errorf("pool role must be none, team or personal")
+	}
+	client, err := newAPIClient(cmd)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := cli.APIContext(context.Background())
+	defer cancel()
+
+	var rt map[string]any
+	if err := client.PatchJSON(ctx, "/api/runtimes/"+args[0], map[string]any{"pool_role": role}, &rt); err != nil {
+		return fmt.Errorf("set pool role: %w", err)
+	}
+
+	output, _ := cmd.Flags().GetString("output")
+	if output == "json" {
+		return cli.PrintJSON(os.Stdout, rt)
+	}
+	fmt.Fprintf(os.Stderr, "Pool role set to %s.\n", role)
 	return nil
 }
 
