@@ -46,6 +46,7 @@ import {
   taskUsageKeys,
 } from "../agents/queries";
 import { githubKeys } from "../github/queries";
+import { pullsKeys } from "../pulls/queries";
 import { useGitHubConnectionStore } from "../github/connection-store";
 import { larkKeys } from "../lark/queries";
 import { slackKeys } from "../slack/queries";
@@ -1128,6 +1129,10 @@ export function useRealtimeSync(
         // PR list is keyed by issue id, not workspace, so we invalidate all
         // PR queries — the open issue detail page will refetch its own list.
         qc.invalidateQueries({ queryKey: ["github", "pull-requests"] });
+      },
+      pr_hub: () => {
+        const wsId = getCurrentWsId();
+        if (wsId) qc.invalidateQueries({ queryKey: pullsKeys.all(wsId) });
       },
       environment: () => {
         const wsId = getCurrentWsId();

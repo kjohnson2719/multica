@@ -3,6 +3,8 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE, useAppearanceStore } from "@multica/core/appearance";
+import { configStore } from "@multica/core/config";
+import { PR_HUB_FLAG } from "@multica/core/feature-flags/keys";
 import { useRailOrderStore } from "@multica/core/navigation";
 import {
   DEFAULT_SIDEBAR_INBOX_SETTINGS,
@@ -12,7 +14,7 @@ import { SidebarProvider, useSidebar } from "@multica/ui/components/ui/sidebar";
 import { renderWithI18n } from "../test/i18n";
 import { AppRail } from "./app-rail";
 import { AppShellProvider, useAppShell } from "./app-shell-context";
-import type { InboxItem } from "@multica/core/types";
+import type { InboxItem, PullItem } from "@multica/core/types";
 
 const state = vi.hoisted(() => ({
   pathname: "/acme/issues",
@@ -21,6 +23,7 @@ const state = vi.hoisted(() => ({
   appForeground: true,
   inboxUnread: 0,
   chatSessions: [] as { id: string; unread_count?: number }[],
+  pulls: undefined as PullItem[] | undefined,
   chat: { activeSessionId: null as string | null, isOpen: false },
   stuck: [] as unknown[],
   desktop: false,
@@ -116,6 +119,15 @@ function renderRail(children?: ReactNode, rail: ReactNode = <AppRail />) {
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
   client.setQueryData(["chat", "ws-1", "sessions"], state.chatSessions);
+  if (state.pulls) {
+    client.setQueryData(["pulls", "ws-1", "list"], {
+      items: state.pulls,
+      viewer_login: "octocat",
+      synced_at: null,
+      stale_repos: [],
+      pending: false,
+    });
+  }
   if (state.inboxItems) client.setQueryData(["inbox", "ws-1", "list"], state.inboxItems);
   const tree = () => (
     <QueryClientProvider client={client}>
@@ -147,6 +159,8 @@ beforeEach(() => {
   state.appForeground = true;
   state.inboxUnread = 0;
   state.chatSessions = [];
+  state.pulls = undefined;
+  configStore.setState({ featureFlags: {} });
   state.chat = { activeSessionId: null, isOpen: false };
   state.stuck = [];
   state.desktop = false;
@@ -490,3 +504,67 @@ function PeekReader({ onPeek }: { onPeek: (space: string | null) => void }) {
   onPeek(useAppShell()?.peekSpace ?? null);
   return null;
 }
+
+function pull(over: Partial<PullItem>): PullItem {
+  return {
+    repo: "acme/api",
+    number: 1,
+    title: "Add widget",
+    url: "https://github.com/acme/api/pull/1",
+    state: "open",
+    draft: false,
+    author: "someone-else",
+    author_type: "User",
+    agent_name: null,
+    head: "feat/widget",
+    head_sha: null,
+    base: "main",
+    created_at: null,
+    updated_at: null,
+    review_decision: null,
+    check_status: null,
+    mergeable: null,
+    additions: 0,
+    deletions: 0,
+    changed_files: 0,
+    review_requests: [],
+    reviews: [],
+    linked_issues: [],
+    repo_in_workspace: true,
+    ...over,
+  };
+}
+
+describe("AppRail pull requests", () => {
+  const enable = () => configStore.setState({ featureFlags: { [PR_HUB_FLAG]: true } });
+
+  it("hides pulls when pr_hub flag is off", () => {
+    renderRail();
+    expect(link("/acme/pulls")).toBeNull();
+    expect(railOrder()).not.toContain("pulls");
+  });
+
+  it("shows pulls right after chat when the flag is on", () => {
+    enable();
+    renderRail();
+    expect(link("/acme/pulls")).not.toBeNull();
+    expect(railOrder()).toEqual(["work", "chat", "pulls", "docs", "team", "autopilots"]);
+  });
+
+  it("badges the PRs that need the viewer and hides the badge at zero", () => {
+    enable();
+    state.pulls = [
+      pull({ number: 1, review_requests: [{ login: "octocat" }] }),
+      pull({ number: 2, review_requests: [{ login: "octocat" }], draft: true }),
+      pull({ number: 3, author: "octocat", review_decision: "CHANGES_REQUESTED" }),
+      pull({ number: 4 }),
+    ];
+    const first = renderRail();
+    expect(countBadge("/acme/pulls")).toHaveAttribute("aria-label", "2");
+    first.unmount();
+
+    state.pulls = [pull({ number: 4 })];
+    renderRail();
+    expect(countBadge("/acme/pulls")).toBeNull();
+  });
+});

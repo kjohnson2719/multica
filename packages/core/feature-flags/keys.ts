@@ -1,5 +1,7 @@
 export const COMPOSIO_MCP_APPS_FLAG = "composio_mcp_apps";
 export const PLUGINS_V1_FLAG = "plugins_v1";
+// Deployment-wide PR hub; off by default.
+export const PR_HUB_FLAG = "pr_hub";
 export const BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG =
   "billing_workspace_subscriptions";
 // Guests (MUL-9420): free, seatless members limited to shared projects. Not a

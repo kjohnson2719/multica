@@ -18,6 +18,8 @@ import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } 
 import { CSS } from "@dnd-kit/utilities";
 import { CheckCheck, ExternalLink, Link2, RotateCcw, Settings, Users, type IconComponent } from "@multica/ui/icons";
 import { toast } from "sonner";
+import { useFeatureEnabled } from "@multica/core/config";
+import { PR_HUB_FLAG } from "@multica/core/feature-flags/keys";
 import { useChatStore } from "@multica/core/chat";
 import { useMarkAllChatSessionsRead } from "@multica/core/chat/mutations";
 import { chatSessionsOptions } from "@multica/core/chat/queries";
@@ -32,6 +34,8 @@ import { useInboxSnoozeWake } from "@multica/core/inbox/use-snooze-wake";
 import { useSidebarTreeStore } from "@multica/core/issues/stores/sidebar-tree-store";
 import { resolveRailOrder, useRailOrderStore } from "@multica/core/navigation";
 import { useIsGuest } from "@multica/core/permissions";
+import { needsYou } from "@multica/core/pulls/logic";
+import { pullsListOptions } from "@multica/core/pulls/queries";
 import {
   RAIL_SPACES,
   useCurrentWorkspace,
@@ -73,7 +77,8 @@ type RailBadge =
  * Inbox) unless the Inbox settings turn that off, and Chat counts unread
  * messages; Team only flags that something needs a look — the panel says
  * what. A dot must be something the user can clear, so a failed autopilot run
- * is shown in the Autopilots panel only.
+ * is shown in the Autopilots panel only. PRs counts those waiting on the
+ * viewer, and only fetches them while the PR hub is on.
  */
 function useRailBadges(guest: boolean): Partial<Record<RailSpaceId, RailBadge>> {
   const wsId = useCurrentWorkspace()?.id;
@@ -108,9 +113,25 @@ function useRailBadges(guest: boolean): Partial<Record<RailSpaceId, RailBadge>> 
 
   const { stuck } = useTeamAgentStatus(memberWsId);
 
+  const prHubEnabled = useFeatureEnabled(PR_HUB_FLAG, false);
+  const { data: pulls } = useQuery({
+    ...pullsListOptions(wsId ?? ""),
+    enabled: !!memberWsId && prHubEnabled,
+  });
+  const pullsNeedingYou = useMemo(
+    () =>
+      pulls
+        ? pulls.items.filter((pr) => needsYou(pr, pulls.viewer_login) !== null).length
+        : 0,
+    [pulls],
+  );
+
   const badges: Partial<Record<RailSpaceId, RailBadge>> = {};
   if (inboxBadge && inboxUnread > 0) badges.work = { kind: "count", value: inboxUnread, tone: "brand" };
   if (chatUnread > 0) badges.chat = { kind: "count", value: chatUnread, tone: "neutral" };
+  if (prHubEnabled && pullsNeedingYou > 0) {
+    badges.pulls = { kind: "count", value: pullsNeedingYou, tone: "brand" };
+  }
   if (stuck.length > 0) badges.team = { kind: "dot" };
   return badges;
 }
@@ -404,7 +425,13 @@ export function AppRail({
   const settingsPeek = usePeekHandlers("settings", space === "settings");
   const savedOrder = useRailOrderStore((s) => s.order);
   const setOrder = useRailOrderStore((s) => s.setOrder);
-  const order = useMemo(() => resolveRailOrder(savedOrder), [savedOrder]);
+  const prHubEnabled = useFeatureEnabled(PR_HUB_FLAG, false);
+  const fullOrder = useMemo(() => resolveRailOrder(savedOrder), [savedOrder]);
+  // Reordering keeps the hidden PRs tile's slot in the saved order.
+  const order = useMemo(
+    () => (prHubEnabled ? fullOrder : fullOrder.filter((id) => id !== "pulls")),
+    [fullOrder, prHubEnabled],
+  );
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
   const { arm: armClickGuard, release: releaseClickGuard } = useDragClickGuard();
 
@@ -412,12 +439,12 @@ export function AppRail({
     ({ active, over }: DragEndEvent) => {
       releaseClickGuard();
       if (!over || active.id === over.id) return;
-      const from = order.indexOf(active.id as RailSpaceId);
-      const to = order.indexOf(over.id as RailSpaceId);
+      const from = fullOrder.indexOf(active.id as RailSpaceId);
+      const to = fullOrder.indexOf(over.id as RailSpaceId);
       if (from === -1 || to === -1) return;
-      setOrder(arrayMove(order, from, to));
+      setOrder(arrayMove(fullOrder, from, to));
     },
-    [order, releaseClickGuard, setOrder],
+    [fullOrder, releaseClickGuard, setOrder],
   );
 
   const items: Record<RailSpaceId, { href: string; icon: IconComponent; label: string; fullLabel: string }> = {
@@ -444,6 +471,12 @@ export function AppRail({
       icon: routeIconForPath(p.chat()),
       label: t(($) => $.rail.chat),
       fullLabel: t(($) => $.nav.chat),
+    },
+    pulls: {
+      href: p.pulls(),
+      icon: routeIconForPath(p.pulls()),
+      label: t(($) => $.rail.pulls),
+      fullLabel: t(($) => $.nav.pulls),
     },
     autopilots: {
       href: p.autopilots(),

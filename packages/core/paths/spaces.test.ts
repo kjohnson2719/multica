@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { paths, type IssueRouteRef } from "./paths";
 import { WORKSPACE_PAGES, type WorkspacePageKey } from "./route-icons";
-import { spaceForPath } from "./spaces";
+import { RAIL_SPACES, spaceForPath } from "./spaces";
 
 describe("spaceForPath", () => {
   const ws = paths.workspace("acme");
@@ -28,10 +28,16 @@ describe("spaceForPath", () => {
     [ws.appDetail("gmail"), "team"],
     [ws.usage(), "team"],
     [ws.chatSession("c-1"), "chat"],
+    [ws.pulls(), "pulls"],
     [ws.autopilotDetail("ap-1"), "autopilots"],
     [`${ws.settings()}?tab=members`, "settings"],
   ])("maps %s to %s", (path, space) => {
     expect(spaceForPath(path)).toBe(space);
+  });
+
+  it("puts the PRs space right after Chat in the rail", () => {
+    const chat = RAIL_SPACES.indexOf("chat");
+    expect(RAIL_SPACES[chat + 1]).toBe("pulls");
   });
 
   it("returns null outside every space", () => {

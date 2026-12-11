@@ -1897,6 +1897,63 @@ type PluginStorage struct {
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
+type PrHubHiddenRepo struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	RepoOwner   string             `json:"repo_owner"`
+	RepoName    string             `json:"repo_name"`
+	HiddenBy    pgtype.UUID        `json:"hidden_by"`
+	HiddenAt    pgtype.Timestamptz `json:"hidden_at"`
+}
+
+type PrHubPullRequest struct {
+	ID             pgtype.UUID        `json:"id"`
+	WorkspaceID    pgtype.UUID        `json:"workspace_id"`
+	InstallationID int64              `json:"installation_id"`
+	RepoOwner      string             `json:"repo_owner"`
+	RepoName       string             `json:"repo_name"`
+	Number         int32              `json:"number"`
+	NodeID         string             `json:"node_id"`
+	Title          string             `json:"title"`
+	Url            string             `json:"url"`
+	State          string             `json:"state"`
+	AuthorLogin    pgtype.Text        `json:"author_login"`
+	AuthorType     pgtype.Text        `json:"author_type"`
+	HeadRef        pgtype.Text        `json:"head_ref"`
+	HeadSha        pgtype.Text        `json:"head_sha"`
+	BaseRef        pgtype.Text        `json:"base_ref"`
+	Additions      int32              `json:"additions"`
+	Deletions      int32              `json:"deletions"`
+	ChangedFiles   int32              `json:"changed_files"`
+	ReviewDecision pgtype.Text        `json:"review_decision"`
+	CheckStatus    pgtype.Text        `json:"check_status"`
+	Mergeable      pgtype.Text        `json:"mergeable"`
+	ReviewRequests []byte             `json:"review_requests"`
+	Reviews        []byte             `json:"reviews"`
+	GhCreatedAt    pgtype.Timestamptz `json:"gh_created_at"`
+	GhUpdatedAt    pgtype.Timestamptz `json:"gh_updated_at"`
+	MergedAt       pgtype.Timestamptz `json:"merged_at"`
+	ClosedAt       pgtype.Timestamptz `json:"closed_at"`
+	FirstReviewAt  pgtype.Timestamptz `json:"first_review_at"`
+	SyncedAt       pgtype.Timestamptz `json:"synced_at"`
+}
+
+type PrHubSavedView struct {
+	ID          pgtype.UUID        `json:"id"`
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	CreatedBy   pgtype.UUID        `json:"created_by"`
+	Name        string             `json:"name"`
+	Filters     []byte             `json:"filters"`
+	Position    int32              `json:"position"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type PrHubSyncState struct {
+	InstallationID int64              `json:"installation_id"`
+	LastFullSyncAt pgtype.Timestamptz `json:"last_full_sync_at"`
+	BackfilledAt   pgtype.Timestamptz `json:"backfilled_at"`
+}
+
 type Project struct {
 	ID             pgtype.UUID        `json:"id"`
 	WorkspaceID    pgtype.UUID        `json:"workspace_id"`
