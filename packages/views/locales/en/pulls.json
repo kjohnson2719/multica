@@ -1,0 +1,17 @@
+{
+  "page": {
+    "title": "Pull requests"
+  },
+  "views": {
+    "needs": "Needs you",
+    "mine": "Mine",
+    "review": "Review requested",
+    "everyone": "Everyone",
+    "insights": "Insights"
+  },
+  "saved_views": {
+    "opened_by_agents": "Opened by agents",
+    "no_linked_issue": "No linked issue",
+    "quiet": "Quiet for 3+ days"
+  }
+}

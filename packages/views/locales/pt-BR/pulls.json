@@ -1,0 +1,17 @@
+{
+  "page": {
+    "title": "Pull requests"
+  },
+  "views": {
+    "needs": "Aguardam você",
+    "mine": "Minhas",
+    "review": "Revisão solicitada",
+    "everyone": "Todas",
+    "insights": "Insights"
+  },
+  "saved_views": {
+    "opened_by_agents": "Abertas por agentes",
+    "no_linked_issue": "Sem tarefa vinculada",
+    "quiet": "Sem atividade há 3+ dias"
+  }
+}

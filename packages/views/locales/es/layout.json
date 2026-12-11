@@ -2,6 +2,7 @@
   "nav": {
     "inbox": "Bandeja de entrada",
     "chat": "Chat",
+    "pulls": "Pull requests",
     "my_issues": "Mis tareas",
     "issues": "Tareas",
     "projects": "Proyectos",
@@ -106,6 +107,7 @@
     "work": "Trabajo",
     "team": "Equipo",
     "chat": "Chat",
+    "pulls": "PRs",
     "autopilots": "Auto",
     "switch_workspace": "Cambiar de espacio de trabajo",
     "pin_workspace": "Fijar espacio de trabajo",
@@ -223,6 +225,10 @@
       "all": "Todas las automatizaciones",
       "list": "Automatizaciones",
       "templates": "Desde una plantilla"
+    },
+    "pulls": {
+      "views": "Vistas",
+      "repos": "Repos"
     }
   },
   "account": {

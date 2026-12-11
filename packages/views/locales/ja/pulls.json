@@ -1,0 +1,17 @@
+{
+  "page": {
+    "title": "プルリクエスト"
+  },
+  "views": {
+    "needs": "要対応",
+    "mine": "自分の",
+    "review": "レビュー依頼",
+    "everyone": "全員",
+    "insights": "インサイト"
+  },
+  "saved_views": {
+    "opened_by_agents": "エージェントが作成",
+    "no_linked_issue": "リンクされたタスクなし",
+    "quiet": "3日以上動きなし"
+  }
+}

@@ -2,6 +2,7 @@
   "nav": {
     "inbox": "收件箱",
     "chat": "聊天",
+    "pulls": "拉取请求",
     "my_issues": "我的任务",
     "issues": "任务",
     "projects": "项目",
@@ -105,6 +106,7 @@
     "work": "工作",
     "team": "团队",
     "chat": "聊天",
+    "pulls": "PR",
     "autopilots": "自动化",
     "switch_workspace": "切换工作区",
     "pin_workspace": "固定工作区",
@@ -215,6 +217,10 @@
       "all": "全部自动化",
       "list": "自动化",
       "templates": "从模板开始"
+    },
+    "pulls": {
+      "views": "视图",
+      "repos": "仓库"
     }
   },
   "account": {

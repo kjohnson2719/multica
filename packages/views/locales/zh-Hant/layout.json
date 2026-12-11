@@ -2,6 +2,7 @@
   "nav": {
     "inbox": "收件箱",
     "chat": "聊天",
+    "pulls": "拉取請求",
     "my_issues": "我的任務",
     "issues": "任務",
     "projects": "專案",
@@ -105,6 +106,7 @@
     "work": "工作",
     "team": "團隊",
     "chat": "聊天",
+    "pulls": "PR",
     "autopilots": "自動化",
     "switch_workspace": "切換工作區",
     "pin_workspace": "置頂工作區",
@@ -215,6 +217,10 @@
       "all": "全部自動化",
       "list": "自動化",
       "templates": "從範本開始"
+    },
+    "pulls": {
+      "views": "檢視",
+      "repos": "儲存庫"
     }
   },
   "account": {

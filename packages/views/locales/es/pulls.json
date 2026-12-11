@@ -1,0 +1,17 @@
+{
+  "page": {
+    "title": "Pull requests"
+  },
+  "views": {
+    "needs": "Te esperan",
+    "mine": "Mis PRs",
+    "review": "Revisión solicitada",
+    "everyone": "Todos",
+    "insights": "Estadísticas"
+  },
+  "saved_views": {
+    "opened_by_agents": "Abiertos por agentes",
+    "no_linked_issue": "Sin tarea vinculada",
+    "quiet": "Sin actividad en 3+ días"
+  }
+}

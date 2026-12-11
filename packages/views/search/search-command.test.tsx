@@ -1,4 +1,6 @@
 import { act, type ReactNode } from "react";
+import { configStore } from "@multica/core/config";
+import { PR_HUB_FLAG } from "@multica/core/feature-flags/keys";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -520,6 +522,7 @@ describe("SearchCommand", () => {
     });
 
     it("offers every workspace nav page, not a hand-maintained subset", async () => {
+      configStore.setState({ featureFlags: { [PR_HUB_FLAG]: true } });
       const user = userEvent.setup();
       renderSearch();
       // The Pages group is generated from WORKSPACE_PAGES — the registry the
@@ -529,6 +532,17 @@ describe("SearchCommand", () => {
         await user.type(input(), enLayout.nav[page.navKey]);
         await waitFor(() => expect(renderedValues()).toContain(`page:${key}`));
       }
+    }, 15_000);
+
+    it("leaves Pull requests out while the pr_hub flag is off", async () => {
+      configStore.setState({ featureFlags: {} });
+      const user = userEvent.setup();
+      renderSearch();
+      await user.type(input(), enLayout.nav.pulls);
+      await user.clear(input());
+      await user.type(input(), enLayout.nav.skills);
+      await waitFor(() => expect(renderedValues()).toContain("page:skills"));
+      expect(renderedValues()).not.toContain("page:pulls");
     });
 
     it("leaves Apps out when the server has no connected apps", async () => {

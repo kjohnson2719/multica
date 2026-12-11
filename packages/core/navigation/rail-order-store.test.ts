@@ -11,11 +11,17 @@ describe("resolveRailOrder", () => {
   it("inserts Docs into a saved layout from before Docs existed", () => {
     expect(
       resolveRailOrder(["chat", "inbox", "work", "team", "autopilots"]),
-    ).toEqual(["chat", "docs", "work", "team", "autopilots"]);
+    ).toEqual(["chat", "pulls", "docs", "work", "team", "autopilots"]);
+  });
+
+  it("places PRs right after Chat in a saved layout from before PRs existed", () => {
+    expect(
+      resolveRailOrder(["team", "chat", "work", "docs", "autopilots"]),
+    ).toEqual(["team", "chat", "pulls", "work", "docs", "autopilots"]);
   });
 
   it("keeps a saved order", () => {
-    const saved = ["chat", "work", "docs", "team", "autopilots"];
+    const saved = ["chat", "work", "docs", "team", "autopilots", "pulls"];
     expect(resolveRailOrder(saved)).toEqual(saved);
   });
 
@@ -30,19 +36,21 @@ describe("resolveRailOrder", () => {
         "docs",
         "team",
         "autopilots",
+        "pulls",
       ]),
-    ).toEqual(["chat", "work", "docs", "team", "autopilots"]);
+    ).toEqual(["chat", "work", "docs", "team", "autopilots", "pulls"]);
   });
 
   it("drops the retired Inbox space from an order saved before it moved into Work", () => {
     expect(
-      resolveRailOrder(["chat", "inbox", "work", "docs", "team", "autopilots"]),
-    ).toEqual(["chat", "work", "docs", "team", "autopilots"]);
+      resolveRailOrder(["chat", "inbox", "work", "docs", "team", "autopilots", "pulls"]),
+    ).toEqual(["chat", "work", "docs", "team", "autopilots", "pulls"]);
   });
 
   it("puts a space missing from the saved order after its default neighbour", () => {
     expect(resolveRailOrder(["chat", "autopilots", "work"])).toEqual([
       "chat",
+      "pulls",
       "docs",
       "team",
       "autopilots",
@@ -53,6 +61,7 @@ describe("resolveRailOrder", () => {
       "work",
       "team",
       "chat",
+      "pulls",
       "docs",
       "autopilots",
     ]);
@@ -65,7 +74,7 @@ describe("useRailOrderStore", () => {
   });
 
   it("saves a custom order", () => {
-    const order = ["work", "docs", "team", "chat", "autopilots"] as const;
+    const order = ["work", "docs", "team", "chat", "pulls", "autopilots"] as const;
     useRailOrderStore.getState().setOrder(order);
     expect(useRailOrderStore.getState().order).toEqual(order);
   });
@@ -73,7 +82,7 @@ describe("useRailOrderStore", () => {
   it("forgets the order once it is back to the default", () => {
     useRailOrderStore
       .getState()
-      .setOrder(["team", "work", "docs", "chat", "autopilots"]);
+      .setOrder(["team", "work", "docs", "chat", "pulls", "autopilots"]);
     useRailOrderStore.getState().setOrder(RAIL_SPACES);
     expect(useRailOrderStore.getState().order).toBeNull();
   });

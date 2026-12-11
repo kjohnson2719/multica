@@ -7,6 +7,8 @@ import {
   useCommandFrecencyStore,
   type CommandBarContext,
 } from "@multica/core/command-bar";
+import { useFeatureEnabled } from "@multica/core/config";
+import { PR_HUB_FLAG } from "@multica/core/feature-flags/keys";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { WORKSPACE_PAGES, type WorkspacePageKey } from "@multica/core/paths";
 import { useIsGuest } from "@multica/core/permissions";
@@ -42,6 +44,7 @@ import { useDocSearch } from "./use-doc-search";
 // keywords are filled in.
 const PAGE_KEYWORDS: Record<WorkspacePageKey, string[]> = {
   inbox: ["inbox", "notifications", "收件箱", "通知"],
+  pulls: ["pulls", "pull requests", "prs", "review", "github", "拉取请求"],
   chat: ["chat", "messages", "conversation", "聊天", "消息", "对话"],
   myIssues: ["my", "issues", "assigned", "mine", "我的", "任务"],
   issues: ["issues", "tasks", "bugs", "任务"],
@@ -218,14 +221,17 @@ export function useRootModel(
   const frecency = useCommandFrecencyStore(selectCommandFrecencyEntries);
 
   const appsAvailable = useComposioAvailable();
+  const pullsAvailable = useFeatureEnabled(PR_HUB_FLAG, false) && !guest;
   const navPages = useMemo<NavPage[]>(
     () =>
-      NAV_PAGE_KEYS.filter((key) => key !== "apps" || appsAvailable).map((key) => ({
+      NAV_PAGE_KEYS.filter(
+        (key) => (key !== "apps" || appsAvailable) && (key !== "pulls" || pullsAvailable),
+      ).map((key) => ({
         key,
         label: tNav(($) => $.nav[WORKSPACE_PAGES[key].navKey]),
         keywords: PAGE_KEYWORDS[key],
       })),
-    [tNav, appsAvailable],
+    [tNav, appsAvailable, pullsAvailable],
   );
 
   return useMemo<RootModel>(() => {

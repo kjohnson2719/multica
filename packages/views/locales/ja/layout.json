@@ -2,6 +2,7 @@
   "nav": {
     "inbox": "インボックス",
     "chat": "チャット",
+    "pulls": "プルリクエスト",
     "my_issues": "マイタスク",
     "issues": "タスク",
     "projects": "プロジェクト",
@@ -105,6 +106,7 @@
     "work": "作業",
     "team": "チーム",
     "chat": "チャット",
+    "pulls": "PR",
     "autopilots": "自動化",
     "switch_workspace": "ワークスペースを切り替え",
     "pin_workspace": "ワークスペースをピン留め",
@@ -215,6 +217,10 @@
       "all": "すべてのオートパイロット",
       "list": "オートパイロット",
       "templates": "テンプレートから"
+    },
+    "pulls": {
+      "views": "ビュー",
+      "repos": "リポジトリ"
     }
   },
   "account": {

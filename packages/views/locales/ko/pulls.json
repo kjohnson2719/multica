@@ -1,0 +1,17 @@
+{
+  "page": {
+    "title": "풀 리퀘스트"
+  },
+  "views": {
+    "needs": "내 차례",
+    "mine": "내 PR",
+    "review": "리뷰 요청됨",
+    "everyone": "전체",
+    "insights": "인사이트"
+  },
+  "saved_views": {
+    "opened_by_agents": "에이전트가 연 PR",
+    "no_linked_issue": "연결된 태스크 없음",
+    "quiet": "3일 이상 조용함"
+  }
+}

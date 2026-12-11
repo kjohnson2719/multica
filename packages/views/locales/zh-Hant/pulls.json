@@ -1,0 +1,17 @@
+{
+  "page": {
+    "title": "拉取請求"
+  },
+  "views": {
+    "needs": "待你處理",
+    "mine": "我的",
+    "review": "請求審查",
+    "everyone": "所有人",
+    "insights": "洞察"
+  },
+  "saved_views": {
+    "opened_by_agents": "由 AI 代理建立",
+    "no_linked_issue": "無關聯任務",
+    "quiet": "3 天以上無動靜"
+  }
+}
