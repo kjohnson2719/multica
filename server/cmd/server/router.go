@@ -2420,6 +2420,12 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Get("/", h.ListPullRequests)
 				r.Get("/insights", h.GetPullRequestInsights)
 				r.Post("/refresh", h.RefreshPullRequests)
+				r.Get("/hidden-repos", h.ListPRHubHiddenRepos)
+				r.Put("/hidden-repos", h.ReplacePRHubHiddenRepos)
+				r.Get("/views", h.ListPRHubSavedViews)
+				r.Post("/views", h.CreatePRHubSavedView)
+				r.Patch("/views/{viewId}", h.UpdatePRHubSavedView)
+				r.Delete("/views/{viewId}", h.DeletePRHubSavedView)
 			})
 
 			// External Multica MCP call logs (member's own invocations in this workspace, MUL-10961).

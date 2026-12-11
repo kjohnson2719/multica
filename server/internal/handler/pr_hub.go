@@ -6,11 +6,14 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -417,4 +420,361 @@ func (h *Handler) RefreshPullRequests(w http.ResponseWriter, r *http.Request) {
 	}
 	pending := h.PRHub.RequestSweep(r.Context(), wsUUID)
 	writeJSON(w, http.StatusAccepted, map[string]bool{"pending": pending})
+}
+
+// ── Hidden repos ────────────────────────────────────────────────────────────
+
+const prHubMaxHiddenRepos = 500
+
+var prHubRepoPattern = regexp.MustCompile(`^[\w.-]+/[\w.-]+$`)
+
+// PRHubHiddenReposBody is the body of the hidden-repos GET and PUT.
+type PRHubHiddenReposBody struct {
+	Repos []string `json:"repos"`
+}
+
+func prHubHiddenRepos(ctx context.Context, q *db.Queries, wsUUID pgtype.UUID) ([]string, error) {
+	rows, err := q.ListPRHubHiddenRepos(ctx, wsUUID)
+	if err != nil {
+		return nil, err
+	}
+	repos := make([]string, 0, len(rows))
+	for _, row := range rows {
+		repos = append(repos, row.RepoOwner+"/"+row.RepoName)
+	}
+	return repos, nil
+}
+
+// ListPRHubHiddenRepos returns the repos hidden from the workspace hub.
+func (h *Handler) ListPRHubHiddenRepos(w http.ResponseWriter, r *http.Request) {
+	workspaceID := h.resolveWorkspaceID(r)
+	if _, ok := h.requireWorkspaceMember(w, r, workspaceID, "workspace not found"); !ok {
+		return
+	}
+	wsUUID, ok := parseUUIDOrBadRequest(w, workspaceID, "workspace_id")
+	if !ok {
+		return
+	}
+	repos, err := prHubHiddenRepos(r.Context(), h.Queries, wsUUID)
+	if err != nil {
+		slog.Warn("pr hub hidden repos failed", "step", "list", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to list hidden repos")
+		return
+	}
+	writeJSON(w, http.StatusOK, PRHubHiddenReposBody{Repos: repos})
+}
+
+// ReplacePRHubHiddenRepos replaces the workspace's whole hidden set. Owner or
+// admin only.
+func (h *Handler) ReplacePRHubHiddenRepos(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	workspaceID := h.resolveWorkspaceID(r)
+	member, ok := h.requireWorkspaceRole(w, r, workspaceID, "workspace not found", "owner", "admin")
+	if !ok {
+		return
+	}
+	wsUUID, ok := parseUUIDOrBadRequest(w, workspaceID, "workspace_id")
+	if !ok {
+		return
+	}
+	var req PRHubHiddenReposBody
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Repos == nil {
+		writeError(w, http.StatusBadRequest, "repos must be an array")
+		return
+	}
+	if len(req.Repos) > prHubMaxHiddenRepos {
+		writeError(w, http.StatusBadRequest, "too many repos")
+		return
+	}
+	seen := make(map[string]bool, len(req.Repos))
+	var unique []string
+	for _, repo := range req.Repos {
+		if !prHubRepoPattern.MatchString(repo) {
+			writeError(w, http.StatusBadRequest, "repos must be owner/name")
+			return
+		}
+		key := strings.ToLower(repo)
+		if !seen[key] {
+			seen[key] = true
+			unique = append(unique, key)
+		}
+	}
+
+	fail := func(step string, err error) {
+		slog.Warn("pr hub hidden repos failed", "step", step, "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to update hidden repos")
+	}
+	tx, err := h.TxStarter.Begin(ctx)
+	if err != nil {
+		fail("begin", err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	qtx := h.Queries.WithTx(tx)
+	if err := qtx.DeletePRHubHiddenRepos(ctx, wsUUID); err != nil {
+		fail("delete", err)
+		return
+	}
+	for _, repo := range unique {
+		owner, name, _ := strings.Cut(repo, "/")
+		if err := qtx.InsertPRHubHiddenRepo(ctx, db.InsertPRHubHiddenRepoParams{
+			WorkspaceID: wsUUID, RepoOwner: owner, RepoName: name, HiddenBy: member.UserID,
+		}); err != nil {
+			fail("insert", err)
+			return
+		}
+	}
+	stored, err := prHubHiddenRepos(ctx, qtx, wsUUID)
+	if err != nil {
+		fail("read back", err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		fail("commit", err)
+		return
+	}
+	h.publishPRHubChanged(ctx, wsUUID)
+	writeJSON(w, http.StatusOK, PRHubHiddenReposBody{Repos: stored})
+}
+
+// ── Saved views ─────────────────────────────────────────────────────────────
+
+const (
+	prHubMaxViewNameLen    = 60
+	prHubMaxFilterValueLen = 200
+)
+
+var prHubViewFilterKeys = []string{"author", "status", "issue", "q", "repo", "group"}
+
+// PRHubSavedViewResponse is one saved view.
+type PRHubSavedViewResponse struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Filters   json.RawMessage `json:"filters"`
+	Position  int32           `json:"position"`
+	CreatedBy string          `json:"created_by"`
+}
+
+func prHubSavedViewToResponse(v db.PrHubSavedView) PRHubSavedViewResponse {
+	filters := json.RawMessage(v.Filters)
+	if len(filters) == 0 {
+		filters = json.RawMessage("{}")
+	}
+	return PRHubSavedViewResponse{
+		ID:        uuidToString(v.ID),
+		Name:      v.Name,
+		Filters:   filters,
+		Position:  v.Position,
+		CreatedBy: uuidToString(v.CreatedBy),
+	}
+}
+
+// parsePRHubViewName trims and bounds a saved view name.
+func parsePRHubViewName(name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	n := utf8.RuneCountInString(name)
+	return name, n >= 1 && n <= prHubMaxViewNameLen
+}
+
+// parsePRHubViewFilters validates a filters object and returns its stored
+// JSON: only the known keys, each a string of bounded length.
+func parsePRHubViewFilters(raw json.RawMessage) ([]byte, bool) {
+	var filters map[string]any
+	if err := json.Unmarshal(raw, &filters); err != nil || filters == nil {
+		return nil, false
+	}
+	for key, value := range filters {
+		s, isString := value.(string)
+		if !slices.Contains(prHubViewFilterKeys, key) || !isString || utf8.RuneCountInString(s) > prHubMaxFilterValueLen {
+			return nil, false
+		}
+	}
+	out, err := json.Marshal(filters)
+	return out, err == nil
+}
+
+// ListPRHubSavedViews returns the workspace saved views.
+func (h *Handler) ListPRHubSavedViews(w http.ResponseWriter, r *http.Request) {
+	workspaceID := h.resolveWorkspaceID(r)
+	if _, ok := h.requireWorkspaceMember(w, r, workspaceID, "workspace not found"); !ok {
+		return
+	}
+	wsUUID, ok := parseUUIDOrBadRequest(w, workspaceID, "workspace_id")
+	if !ok {
+		return
+	}
+	rows, err := h.Queries.ListPRHubSavedViews(r.Context(), wsUUID)
+	if err != nil {
+		slog.Warn("pr hub saved views failed", "step", "list", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to list views")
+		return
+	}
+	views := make([]PRHubSavedViewResponse, 0, len(rows))
+	for _, row := range rows {
+		views = append(views, prHubSavedViewToResponse(row))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"views": views})
+}
+
+// CreatePRHubSavedView saves a named filter set, appended after the
+// workspace existing views. Any member may create one.
+func (h *Handler) CreatePRHubSavedView(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	workspaceID := h.resolveWorkspaceID(r)
+	member, ok := h.requireWorkspaceMember(w, r, workspaceID, "workspace not found")
+	if !ok {
+		return
+	}
+	wsUUID, ok := parseUUIDOrBadRequest(w, workspaceID, "workspace_id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Name    string          `json:"name"`
+		Filters json.RawMessage `json:"filters"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	name, ok := parsePRHubViewName(req.Name)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "name must be 1-60 characters")
+		return
+	}
+	filters, ok := parsePRHubViewFilters(req.Filters)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid filters")
+		return
+	}
+	existing, err := h.Queries.ListPRHubSavedViews(ctx, wsUUID)
+	if err != nil {
+		slog.Warn("pr hub saved views failed", "step", "positions", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to create view")
+		return
+	}
+	var position int32
+	for _, v := range existing {
+		position = max(position, v.Position+1)
+	}
+	view, err := h.Queries.CreatePRHubSavedView(ctx, db.CreatePRHubSavedViewParams{
+		WorkspaceID: wsUUID, CreatedBy: member.UserID, Name: name, Filters: filters, Position: position,
+	})
+	if err != nil {
+		slog.Warn("pr hub saved views failed", "step", "create", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to create view")
+		return
+	}
+	h.publishPRHubChanged(ctx, wsUUID)
+	writeJSON(w, http.StatusCreated, prHubSavedViewToResponse(view))
+}
+
+// loadPRHubSavedViewForEdit resolves {viewId} in the caller workspace and
+// checks the caller may change it: its creator, or an owner or admin.
+func (h *Handler) loadPRHubSavedViewForEdit(w http.ResponseWriter, r *http.Request) (db.PrHubSavedView, pgtype.UUID, bool) {
+	workspaceID := h.resolveWorkspaceID(r)
+	member, ok := h.requireWorkspaceMember(w, r, workspaceID, "workspace not found")
+	if !ok {
+		return db.PrHubSavedView{}, pgtype.UUID{}, false
+	}
+	wsUUID, ok := parseUUIDOrBadRequest(w, workspaceID, "workspace_id")
+	if !ok {
+		return db.PrHubSavedView{}, pgtype.UUID{}, false
+	}
+	viewUUID, ok := parseUUIDOrBadRequest(w, chi.URLParam(r, "viewId"), "view id")
+	if !ok {
+		return db.PrHubSavedView{}, pgtype.UUID{}, false
+	}
+	view, err := h.Queries.GetPRHubSavedView(r.Context(), db.GetPRHubSavedViewParams{ID: viewUUID, WorkspaceID: wsUUID})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "view not found")
+		} else {
+			slog.Warn("pr hub saved views failed", "step", "get", "err", err.Error())
+			writeError(w, http.StatusInternalServerError, "failed to load view")
+		}
+		return db.PrHubSavedView{}, pgtype.UUID{}, false
+	}
+	if view.CreatedBy != member.UserID && !roleAllowed(member.Role, "owner", "admin") {
+		writeError(w, http.StatusForbidden, "insufficient permissions")
+		return db.PrHubSavedView{}, pgtype.UUID{}, false
+	}
+	return view, wsUUID, true
+}
+
+// UpdatePRHubSavedView changes a saved view name, filters or position.
+func (h *Handler) UpdatePRHubSavedView(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	view, wsUUID, ok := h.loadPRHubSavedViewForEdit(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name     *string         `json:"name"`
+		Filters  json.RawMessage `json:"filters"`
+		Position *int32          `json:"position"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	params := db.UpdatePRHubSavedViewParams{
+		ID: view.ID, WorkspaceID: wsUUID, Name: view.Name, Filters: view.Filters, Position: view.Position,
+	}
+	if req.Name != nil {
+		name, ok := parsePRHubViewName(*req.Name)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "name must be 1-60 characters")
+			return
+		}
+		params.Name = name
+	}
+	if req.Filters != nil {
+		filters, ok := parsePRHubViewFilters(req.Filters)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid filters")
+			return
+		}
+		params.Filters = filters
+	}
+	if req.Position != nil {
+		if *req.Position < 0 {
+			writeError(w, http.StatusBadRequest, "position must not be negative")
+			return
+		}
+		params.Position = *req.Position
+	}
+	updated, err := h.Queries.UpdatePRHubSavedView(ctx, params)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "view not found")
+			return
+		}
+		slog.Warn("pr hub saved views failed", "step", "update", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to update view")
+		return
+	}
+	h.publishPRHubChanged(ctx, wsUUID)
+	writeJSON(w, http.StatusOK, prHubSavedViewToResponse(updated))
+}
+
+// DeletePRHubSavedView removes a saved view.
+func (h *Handler) DeletePRHubSavedView(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	view, wsUUID, ok := h.loadPRHubSavedViewForEdit(w, r)
+	if !ok {
+		return
+	}
+	n, err := h.Queries.DeletePRHubSavedView(ctx, db.DeletePRHubSavedViewParams{ID: view.ID, WorkspaceID: wsUUID})
+	if err != nil {
+		slog.Warn("pr hub saved views failed", "step", "delete", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "failed to delete view")
+		return
+	}
+	if n == 0 {
+		writeError(w, http.StatusNotFound, "view not found")
+		return
+	}
+	h.publishPRHubChanged(ctx, wsUUID)
+	w.WriteHeader(http.StatusNoContent)
 }

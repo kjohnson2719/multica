@@ -467,3 +467,259 @@ func TestRefreshReturns202(t *testing.T) {
 		t.Fatalf("body = %v, want pending:false", body)
 	}
 }
+
+// prHubCall runs a handler as userID in workspace ws with an optional JSON
+// body and chi URL params, returning the recorder.
+func prHubCall(h http.HandlerFunc, method, path, ws, userID string, body any, params map[string]string) *httptest.ResponseRecorder {
+	req := newRequest(method, path, body)
+	req.Header.Set("X-Workspace-ID", ws)
+	req.Header.Set("X-User-ID", userID)
+	for k, v := range params {
+		req = withURLParam(req, k, v)
+	}
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	return rec
+}
+
+func (p *prHubFixture) putHidden(userID string, repos []string) *httptest.ResponseRecorder {
+	return prHubCall(testHandler.ReplacePRHubHiddenRepos, http.MethodPut, "/api/pull-requests/hidden-repos", p.ws, userID, map[string]any{"repos": repos}, nil)
+}
+
+func (p *prHubFixture) getHidden(t *testing.T, ws string) []string {
+	t.Helper()
+	rec := prHubCall(testHandler.ListPRHubHiddenRepos, http.MethodGet, "/api/pull-requests/hidden-repos", ws, testUserID, nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET hidden-repos: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Repos []string `json:"repos"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Repos == nil {
+		t.Fatal("repos serialized as null")
+	}
+	return resp.Repos
+}
+
+// user adds a fresh user to the fixture workspace with the given role.
+func (p *prHubFixture) user(t *testing.T, role string) string {
+	t.Helper()
+	id := p.f.User(t, "Hub "+role, role+"-"+uuid.NewString()[:8]+"@example.test")
+	p.f.Member(t, p.ws, id, role)
+	return id
+}
+
+func TestHiddenReposRequireAdmin(t *testing.T) {
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	member := p.user(t, "member")
+	admin := p.user(t, "admin")
+	// getHidden reads as the default test user, who must belong to the workspace.
+	p.f.Member(t, p.ws, testUserID, "owner")
+
+	if rec := p.putHidden(member, []string{"acme/api"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("member PUT: %d, want 403", rec.Code)
+	}
+	if got := p.getHidden(t, p.ws); len(got) != 0 {
+		t.Fatalf("member PUT changed the set: %v", got)
+	}
+
+	rec := p.putHidden(admin, []string{"Acme/Web", "acme/api", "acme/web"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin PUT: %d %s", rec.Code, rec.Body.String())
+	}
+	want := []string{"acme/api", "acme/web"}
+	var put struct {
+		Repos []string `json:"repos"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&put); err != nil || !slices.Equal(put.Repos, want) {
+		t.Fatalf("PUT response = %v (%v), want %v", put.Repos, err, want)
+	}
+	if got := p.getHidden(t, p.ws); !slices.Equal(got, want) {
+		t.Fatalf("GET after PUT = %v, want %v (lowercased, deduped, sorted)", got, want)
+	}
+	// Replacing again drops what is no longer listed.
+	if rec := p.putHidden(admin, []string{"acme/web"}); rec.Code != http.StatusOK {
+		t.Fatalf("second PUT: %d", rec.Code)
+	}
+	if got := p.getHidden(t, p.ws); !slices.Equal(got, []string{"acme/web"}) {
+		t.Fatalf("GET after replace = %v", got)
+	}
+	if rec := p.putHidden(admin, []string{}); rec.Code != http.StatusOK {
+		t.Fatalf("clearing PUT: %d", rec.Code)
+	}
+	if got := p.getHidden(t, p.ws); len(got) != 0 {
+		t.Fatalf("set not cleared: %v", got)
+	}
+}
+
+func TestHiddenReposValidateInput(t *testing.T) {
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	admin := p.user(t, "admin")
+	p.f.Member(t, p.ws, testUserID, "owner")
+	for _, bad := range [][]string{{"acme"}, {"acme/"}, {"a/b/c"}, {"ac me/api"}, {""}} {
+		if rec := p.putHidden(admin, bad); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%v: %d, want 400", bad, rec.Code)
+		}
+	}
+	tooMany := make([]string, 501)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("acme/repo-%d", i)
+	}
+	if rec := p.putHidden(admin, tooMany); rec.Code != http.StatusBadRequest {
+		t.Fatalf("501 repos: %d, want 400", rec.Code)
+	}
+	if got := p.getHidden(t, p.ws); len(got) != 0 {
+		t.Fatalf("rejected PUTs stored %v", got)
+	}
+}
+
+func TestHiddenReposAreWorkspaceScoped(t *testing.T) {
+	a := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	b := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	adminA := a.user(t, "admin")
+	adminB := b.user(t, "admin")
+	b.f.Member(t, b.ws, testUserID, "owner")
+
+	if rec := b.putHidden(adminB, []string{"acme/web"}); rec.Code != http.StatusOK {
+		t.Fatalf("B PUT: %d", rec.Code)
+	}
+	if rec := a.putHidden(adminA, []string{"acme/api"}); rec.Code != http.StatusOK {
+		t.Fatalf("A PUT: %d", rec.Code)
+	}
+	if got := b.getHidden(t, b.ws); !slices.Equal(got, []string{"acme/web"}) {
+		t.Fatalf("hiding in A changed B's set: %v", got)
+	}
+	if rec := a.putHidden(adminA, []string{}); rec.Code != http.StatusOK {
+		t.Fatalf("A clear: %d", rec.Code)
+	}
+	if got := b.getHidden(t, b.ws); !slices.Equal(got, []string{"acme/web"}) {
+		t.Fatalf("clearing A changed B's set: %v", got)
+	}
+}
+
+func (p *prHubFixture) viewCall(h http.HandlerFunc, method, userID string, body any, viewID string) *httptest.ResponseRecorder {
+	params := map[string]string{}
+	path := "/api/pull-requests/views"
+	if viewID != "" {
+		params["viewId"] = viewID
+		path += "/" + viewID
+	}
+	return prHubCall(h, method, path, p.ws, userID, body, params)
+}
+
+func (p *prHubFixture) createView(t *testing.T, userID, name string) map[string]any {
+	t.Helper()
+	rec := p.viewCall(testHandler.CreatePRHubSavedView, http.MethodPost, userID,
+		map[string]any{"name": name, "filters": map[string]string{"author": "octocat"}}, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create view: %d %s", rec.Code, rec.Body.String())
+	}
+	var v map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestSavedViewOwnership(t *testing.T) {
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	p.f.Cleanup(t, `DELETE FROM pr_hub_saved_view WHERE workspace_id = $1`, p.ws)
+	owner := p.user(t, "member")
+	other := p.user(t, "member")
+	admin := p.user(t, "admin")
+
+	mine := p.createView(t, owner, "  Mine  ")
+	id := mine["id"].(string)
+	if mine["name"] != "Mine" || mine["created_by"] != owner || mine["position"].(float64) != 0 {
+		t.Fatalf("created view = %v", mine)
+	}
+	second := p.createView(t, owner, "Second")
+	if second["position"].(float64) != 1 {
+		t.Fatalf("second position = %v, want 1", second["position"])
+	}
+
+	rec := p.viewCall(testHandler.UpdatePRHubSavedView, http.MethodPatch, owner,
+		map[string]any{"name": "Renamed", "filters": map[string]string{"status": "open"}}, id)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner PATCH: %d %s", rec.Code, rec.Body.String())
+	}
+	var patched map[string]any
+	json.NewDecoder(rec.Body).Decode(&patched)
+	if patched["name"] != "Renamed" || patched["filters"].(map[string]any)["status"] != "open" {
+		t.Fatalf("patched view = %v", patched)
+	}
+
+	if rec := p.viewCall(testHandler.UpdatePRHubSavedView, http.MethodPatch, other, map[string]any{"name": "Hijack"}, id); rec.Code != http.StatusForbidden {
+		t.Fatalf("other member PATCH: %d, want 403", rec.Code)
+	}
+	if rec := p.viewCall(testHandler.DeletePRHubSavedView, http.MethodDelete, other, nil, id); rec.Code != http.StatusForbidden {
+		t.Fatalf("other member DELETE: %d, want 403", rec.Code)
+	}
+	if rec := p.viewCall(testHandler.DeletePRHubSavedView, http.MethodDelete, admin, nil, id); rec.Code != http.StatusNoContent {
+		t.Fatalf("admin DELETE: %d, want 204", rec.Code)
+	}
+	if rec := p.viewCall(testHandler.DeletePRHubSavedView, http.MethodDelete, admin, nil, id); rec.Code != http.StatusNotFound {
+		t.Fatalf("repeat DELETE: %d, want 404", rec.Code)
+	}
+
+	list := p.viewCall(testHandler.ListPRHubSavedViews, http.MethodGet, other, nil, "")
+	var resp struct {
+		Views []map[string]any `json:"views"`
+	}
+	json.NewDecoder(list.Body).Decode(&resp)
+	if len(resp.Views) != 1 || resp.Views[0]["name"] != "Second" {
+		t.Fatalf("views after delete = %v", resp.Views)
+	}
+}
+
+func TestSavedViewIsWorkspaceScoped(t *testing.T) {
+	a := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	b := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	a.f.Cleanup(t, `DELETE FROM pr_hub_saved_view WHERE workspace_id = $1`, a.ws)
+	adminA := a.user(t, "admin")
+	adminB := b.user(t, "admin")
+	id := a.createView(t, adminA, "A view")["id"].(string)
+
+	if rec := b.viewCall(testHandler.DeletePRHubSavedView, http.MethodDelete, adminB, nil, id); rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-workspace DELETE: %d, want 404", rec.Code)
+	}
+	if rec := b.viewCall(testHandler.UpdatePRHubSavedView, http.MethodPatch, adminB, map[string]any{"name": "x"}, id); rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-workspace PATCH: %d, want 404", rec.Code)
+	}
+	if rec := b.viewCall(testHandler.DeletePRHubSavedView, http.MethodDelete, adminB, nil, "not-a-uuid"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad id: %d, want 400", rec.Code)
+	}
+}
+
+func TestSavedViewRejectsUnknownFilterKeys(t *testing.T) {
+	p := newPRHubFixture(t, prhub.NewManager(nil, nil, nil))
+	p.f.Cleanup(t, `DELETE FROM pr_hub_saved_view WHERE workspace_id = $1`, p.ws)
+	member := p.user(t, "member")
+	good := p.createView(t, member, "Good")["id"].(string)
+
+	long := strings.Repeat("x", 201)
+	for name, filters := range map[string]any{
+		"unknown key":   map[string]any{"colour": "red"},
+		"non-string":    map[string]any{"author": 5},
+		"too long":      map[string]any{"q": long},
+		"not an object": []string{"author"},
+	} {
+		rec := p.viewCall(testHandler.CreatePRHubSavedView, http.MethodPost, member, map[string]any{"name": "Bad", "filters": filters}, "")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("create with %s: %d, want 400", name, rec.Code)
+		}
+		rec = p.viewCall(testHandler.UpdatePRHubSavedView, http.MethodPatch, member, map[string]any{"filters": filters}, good)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("patch with %s: %d, want 400", name, rec.Code)
+		}
+	}
+	for _, name := range []string{"", "   ", strings.Repeat("n", 61)} {
+		rec := p.viewCall(testHandler.CreatePRHubSavedView, http.MethodPost, member, map[string]any{"name": name, "filters": map[string]string{}}, "")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("name %q: %d, want 400", name, rec.Code)
+		}
+	}
+}
